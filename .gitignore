@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vite/
+coverage/
+*.local
+.env*
+!.env.example
+work/
+*.backup.json
+*.apkg
+*.zip
