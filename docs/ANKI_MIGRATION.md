@@ -14,16 +14,16 @@ The bundled Vocabulary Japanese v2.3 APKG has 500 notes, 918 cards, 153 media fi
 
 Every APKG receives counts for decks, note types, notes, cards, reviews, media, suspended/new/learning/review cards, role assignments, reconstructed state, and inexact cards, plus warnings/errors. Scheduling is classified as:
 
-- `exact`: ordered history exists; every non-new card has finite/range-valid stability and difficulty, sensible last-review and due timestamps, non-negative counters/interval, accepted retention, compatible queue/type semantics, and a finite 17/19/21-element deck parameter vector;
+- `exact`: ordered history exists; every imported card has representable Anki queue/due semantics, and every mature card additionally has finite/range-valid stability and difficulty, sensible last-review state, non-negative counters/interval, accepted retention, and a finite 17/19/21-element deck parameter vector. Filtered-deck cards cannot pass this gate because filtered-deck scheduling is not reproduced;
 - `preserved_initial_state`: due/history data is preserved but exact continuation is not proven;
 - `approximate`: one or more mature cards lack representable memory state;
 - `absent`: no review history was included.
 
-Only `exact` can enter live mode. All classifications preserve imported raw scheduling values for audit. The importer does not fabricate history or reschedule mature cards to new.
+Only `exact` can enter live mode. All classifications preserve imported raw scheduling values for audit. The importer does not fabricate history or reschedule mature cards to new. A browser collection imported by an older build before queue-aware due interpretation is automatically returned to `unmigrated`; re-importing the current APKG is required before permanent Study can resume.
 
 ## First web review
 
-Before the first web grade, the imported queue, due time, interval, repetitions/lapses, memory state, and other scheduling fields remain unchanged. At the first grade, the app constructs the compatible FSRS card, uses per-card or deck requested retention and imported deck weights when present, previews all outcomes, and persists the chosen native state with an immutable event.
+Before the first web grade, the imported queue/type, raw `due`, new-card position or scheduler-day value, interval, repetitions/lapses, memory state, and other scheduling fields remain preserved. Queue semantics determine how Anki `due` is interpreted: new position (`queue=0`), Unix timestamp (`queue=1`), or scheduler day (`queue=2/3`); negative queues retain the underlying due semantics while suspension/burial remains an overlay. At the first grade, the app constructs the compatible FSRS card, uses per-card or deck requested retention and imported deck weights when present, previews all outcomes, and persists the chosen native state with an immutable event.
 
 ## Operational safety
 
@@ -31,4 +31,4 @@ Parsing and validation are local and non-mutating. Replacement begins with a dow
 
 Packages using unsupported scheduler/config encodings may still be imported for authoring and Test mode, but they will not pass the live gate. See [Anki compatibility](ANKI_COMPATIBILITY.md) for the format boundary.
 
-Use `pnpm test:apkg -- --file /path/to/deck.apkg` for a content-free migration summary. Use `pnpm audit:apkg -- --file /path/to/deck.apkg --card-id 123` to compare selected cards' raw Anki type/queue/due with their interpreted due, interval, counters, memory state, retention/parameter status, overlays, and app state. These commands do not commit the package.
+Use `pnpm test:apkg -- --file /path/to/deck.apkg` for a content-free migration summary. Use `pnpm audit:apkg -- --file /path/to/deck.apkg --card-id 123` to compare selected cards' raw Anki type/queue/due with due kind, effective due/new position, interpreted due, interval, counters, memory state, retention/parameter status, imported burial, and app state. These commands do not commit the package.

@@ -34,9 +34,9 @@ export default function BrowseScreen(props: { snapshot: CollectionSnapshot; onBa
   const selectedCardNote = selectedCard ? props.snapshot.notes.find((note) => note.id === selectedCard.noteId) : undefined
   const selectedCardType = selectedCardNote ? noteTypeById.get(selectedCardNote.noteTypeId) : undefined
 
-  async function updateCard(card: CardRecord, message: string) {
+  async function updateCard(card: CardRecord, message: string, intent: 'state' | 'authoring' = 'state') {
     try {
-      await saveCard(card)
+      await saveCard(card, intent)
       setStatus(message)
       await props.onChanged()
     } catch (error) {
@@ -73,12 +73,20 @@ export default function BrowseScreen(props: { snapshot: CollectionSnapshot; onBa
                 <dl className="compact-details"><dt>Card ID</dt><dd>{selectedCard.ankiId ?? selectedCard.id}</dd><dt>State</dt><dd>{selectedCard.state}</dd><dt>Operational status</dt><dd>{cardOperationalStatus(selectedCard)}</dd><dt>Role</dt><dd>{selectedCard.learningRole}</dd><dt>Flag</dt><dd>{selectedCard.flags & 7}</dd></dl>
                 <div className="operation-row">
                   <button type="button" disabled={props.snapshot.settings.installationMode === 'test'} onClick={() => void updateCard({ ...selectedCard, userSuspended: !selectedCard.userSuspended }, selectedCard.userSuspended ? 'Card unsuspended; its preserved due state is unchanged.' : 'Card suspended; its due state is preserved.')}>{selectedCard.userSuspended ? 'Unsuspend' : 'Suspend'}</button>
-                  <button type="button" disabled={props.snapshot.settings.installationMode === 'test'} onClick={() => void updateCard({ ...selectedCard, sessionBuried: !selectedCard.sessionBuried }, selectedCard.sessionBuried ? 'Card unburied; its preserved due state is unchanged.' : 'Card buried for this session; its due state is preserved.')}>{selectedCard.sessionBuried ? 'Unbury' : 'Bury'}</button>
-                  <select aria-label="Flag" value={selectedCard.flags & 7} onChange={(event) => void updateCard({ ...selectedCard, flags: (selectedCard.flags & ~7) | Number(event.target.value) }, 'Flag updated.')}><option value="0">No flag</option>{[1,2,3,4,5,6,7].map((value) => <option key={value} value={value}>Flag {value}</option>)}</select>
+                  <button type="button" disabled={props.snapshot.settings.installationMode === 'test'} onClick={() => {
+                    const buried = selectedCard.sessionBuried || Boolean(selectedCard.importedBuried)
+                    void updateCard(
+                      buried
+                        ? { ...selectedCard, sessionBuried: false, importedBuried: false }
+                        : { ...selectedCard, sessionBuried: true },
+                      buried ? 'Card unburied explicitly; its preserved due state is unchanged.' : 'Card buried for this app session; its due state is preserved.',
+                    )
+                  }}>{selectedCard.sessionBuried || selectedCard.importedBuried ? 'Unbury' : 'Bury'}</button>
+                  <select aria-label="Flag" value={selectedCard.flags & 7} onChange={(event) => void updateCard({ ...selectedCard, flags: (selectedCard.flags & ~7) | Number(event.target.value) }, 'Flag updated.', 'authoring')}><option value="0">No flag</option>{[1,2,3,4,5,6,7].map((value) => <option key={value} value={value}>Flag {value}</option>)}</select>
                 </div>
-                <label><span>Deck</span><select value={selectedCard.deckId} onChange={(event) => void updateCard({ ...selectedCard, deckId: event.target.value }, 'Card moved to another deck.')}>{props.snapshot.decks.map((deck) => <option key={deck.id} value={deck.id}>{deck.name}</option>)}</select></label>
+                <label><span>Deck</span><select value={selectedCard.deckId} onChange={(event) => void updateCard({ ...selectedCard, deckId: event.target.value }, 'Card moved to another deck.', 'authoring')}>{props.snapshot.decks.map((deck) => <option key={deck.id} value={deck.id}>{deck.name}</option>)}</select></label>
                 <label><span>Due</span><input disabled={props.snapshot.settings.installationMode === 'test'} type="datetime-local" value={new Date(selectedCard.dueAt).toISOString().slice(0,16)} onChange={(event) => { const due = new Date(event.target.value); const iso = due.toISOString(); void updateCard({ ...selectedCard, dueAt: iso, dueSort: due.getTime(), fsrsState: selectedCard.fsrsState ? { ...selectedCard.fsrsState, due: iso } : undefined, manualDueOverrideAt: new Date().toISOString() }, 'Due state deliberately overridden; scheduler due was updated coherently.') }} /></label>
-                <button className="danger-text" type="button" onClick={() => forget(selectedCard)}>Forget / reset to new</button>
+                <button className="danger-text" type="button" disabled={props.snapshot.settings.installationMode === 'test'} onClick={() => forget(selectedCard)}>Forget / reset to new</button>
                 <details><summary>Scheduler state</summary><pre>{JSON.stringify({ imported: selectedCard.importedScheduling, fsrs: selectedCard.fsrsState }, null, 2)}</pre></details>
               </div>
               <div className="card-preview"><div className="preview-tabs"><button type="button" className={previewSide === 'front' ? 'active' : ''} onClick={() => setPreviewSide('front')}>Front</button><button type="button" className={previewSide === 'back' ? 'active' : ''} onClick={() => setPreviewSide('back')}>Back</button></div><TemplateFrame card={selectedCard} note={selectedCardNote} noteType={selectedCardType} deck={deckById.get(selectedCard.deckId)} media={props.snapshot.media} side={previewSide} /></div>

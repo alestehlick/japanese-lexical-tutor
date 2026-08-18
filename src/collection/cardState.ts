@@ -1,3 +1,4 @@
+import { importedDayCardIsDue } from './ankiScheduling'
 import type { CardOperationalStatus, CardRecord } from './types'
 
 interface LegacyCardState {
@@ -10,10 +11,17 @@ export function normalizeCardState(card: CardRecord | (Omit<CardRecord, 'userSus
   const rest = { ...legacy }
   delete rest.availability
   delete rest.requiredMedia
+  const importedBuried = 'importedBuried' in card && typeof card.importedBuried === 'boolean'
+    ? card.importedBuried
+    : card.source === 'anki_import' && (card.importedScheduling?.queue === -2 || card.importedScheduling?.queue === -3)
+  const sessionBuried = importedBuried
+    ? false
+    : 'sessionBuried' in card ? Boolean(card.sessionBuried) : legacy.availability === 'buried_session'
   return {
     ...rest,
     userSuspended: 'userSuspended' in card ? Boolean(card.userSuspended) : legacy.availability === 'suspended',
-    sessionBuried: 'sessionBuried' in card ? Boolean(card.sessionBuried) : legacy.availability === 'buried_session',
+    sessionBuried,
+    importedBuried,
     dormantByPedagogy: 'dormantByPedagogy' in card ? Boolean(card.dormantByPedagogy) : false,
     promptRequiredMedia: 'promptRequiredMedia' in card && Array.isArray(card.promptRequiredMedia)
       ? card.promptRequiredMedia
@@ -30,6 +38,7 @@ export function normalizeCardState(card: CardRecord | (Omit<CardRecord, 'userSus
 export function cardOperationalStatus(card: CardRecord): CardOperationalStatus {
   if (card.archivedAt) return 'archived'
   if (card.userSuspended) return 'suspended_by_user'
+  if (card.importedBuried) return 'buried_import'
   if (card.sessionBuried) return 'buried_session'
   if (card.dormantByPedagogy) return 'dormant_by_pedagogy'
   if (card.missingPromptMedia.length) return 'blocked_missing_media'
@@ -37,5 +46,10 @@ export function cardOperationalStatus(card: CardRecord): CardOperationalStatus {
 }
 
 export function isCardActionable(card: CardRecord, now: Date): boolean {
-  return cardOperationalStatus(card) === 'active' && card.dueSort <= now.getTime()
+  if (cardOperationalStatus(card) !== 'active') return false
+  if (!card.fsrsState && !card.manualDueOverrideAt && card.importedScheduling?.dueKind === 'day') {
+    const importedDue = importedDayCardIsDue(card.importedScheduling, now)
+    if (importedDue !== undefined) return importedDue
+  }
+  return card.dueSort <= now.getTime()
 }

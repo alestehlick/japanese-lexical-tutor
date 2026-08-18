@@ -22,18 +22,18 @@
 | Typed-answer constructs |  | ✓ |  | Basic `{{type:Field}}` input/result and bridge; full Anki comparison UI is not reproduced |
 | Field filters |  | ✓ |  | `text:` and `cloze:` supported; unknown filters are shown visibly |
 | Card suspension | ✓ |  |  | User suspension is an overlay; underlying Anki due state is preserved |
-| Buried cards |  | ✓ |  | Imported as non-actionable/session-buried; filtered-deck behavior is not reproduced |
+| Buried cards | ✓ |  |  | Imported burial is retained as a durable non-actionable overlay; app-created session burial is separate and clears at session cleanup |
 | Flags | ✓ |  |  | Imported and editable |
 | Deck assignment | ✓ |  |  | Preserved and editable per card/note authoring flow |
 | Review logs | ✓ |  |  | Imported/native provenance is distinct; raw Anki row values retained |
-| FSRS state |  | ✓ |  | Direct memory state, retention, and compatible weights supported; unsupported/absent state cannot pass live gate |
+| FSRS state |  | ✓ |  | Direct memory state, card/deck desired retention (including modern per-deck override), and compatible weights supported; unsupported/absent state cannot pass live gate |
 | Template preview | ✓ |  |  | Uses actual note fields, CSS, media, and the same sandbox renderer |
 | Browser front/back templates | ✓ |  |  | Preserved as authoring source; study uses normal front/back templates |
 | External links |  | ✓ |  | HTTPS clicks are parent-mediated and protocol-validated; device popup behavior still requires Safari confirmation |
 | LaTeX rendering |  |  | ✓ | Source remains text but no LaTeX rendering pipeline is bundled |
 | Anki add-ons |  |  | ✓ | Add-on APIs are outside scope |
 | AnkiWeb sync |  |  | ✓ | Local-only by design |
-| Filtered-deck scheduling |  |  | ✓ | Raw fields can be retained, but filtered-deck behavior is not recreated |
+| Filtered-deck scheduling |  |  | ✓ | Raw `odid`/`odue` state is retained for audit, but filtered-deck behavior is not recreated and such cards cannot pass the exact live gate |
 
 Unsupported template constructs are never silently normalized into a claimed equivalent. The renderer displays a compatibility warning while the original template source remains editable and included in backups.
 

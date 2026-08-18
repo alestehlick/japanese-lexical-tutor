@@ -150,6 +150,35 @@ function bindExactMediaFields(assets: MediaAssetRecord[], notes: NoteRecord[], n
   })
 }
 
+async function quarantineLegacyImportedScheduling(metadata: CollectionMetadata): Promise<void> {
+  const migrationId = 'queue-aware-import-scheduling-invalidation'
+  const alreadyApplied = await one<MigrationRecord>(STORES.migrations, migrationId)
+  if (alreadyApplied) return
+  const cards = await all<CardRecord>(STORES.cards)
+  const legacyImported = cards.some((card) => card.source === 'anki_import' && card.importedScheduling && !card.importedScheduling.dueKind)
+  if (!legacyImported) return
+  const settings = await one<CollectionSettings>(STORES.settings, 'settings')
+  if (!settings) throw new Error('Collection settings are missing.')
+  const now = new Date()
+  const reason = 'This APKG was imported before queue-aware Anki due migration. Re-import the current APKG before permanent Study.'
+  const nextSettings: CollectionSettings = settings.installationMode === 'test'
+    ? { ...settings, preTestInstallationMode: 'unmigrated', preTestInstallationReason: reason, updatedAt: now.toISOString() }
+    : { ...settings, installationMode: 'unmigrated', installationReason: reason, updatedAt: now.toISOString() }
+  const nextMetadata: CollectionMetadata = {
+    ...touched(metadata, now),
+    ...(metadata.sourcePackage ? { sourcePackage: { ...metadata.sourcePackage, schedulingFidelity: 'preserved_initial_state' } } : {}),
+  }
+  const database = await openDatabase()
+  const transaction = database.transaction([STORES.settings, STORES.metadata, STORES.migrations], 'readwrite')
+  transaction.objectStore(STORES.settings).put(nextSettings)
+  transaction.objectStore(STORES.metadata).put(nextMetadata)
+  transaction.objectStore(STORES.migrations).put({
+    id: migrationId, appliedAt: now.toISOString(), fromVersion: metadata.schemaVersion, toVersion: DATABASE_SCHEMA_VERSION,
+    note: 'Quarantined an older APKG import whose queue-dependent due semantics cannot be reconstructed safely without re-importing the source package.',
+  } satisfies MigrationRecord)
+  await transactionComplete(transaction)
+}
+
 async function backfillMediaBindings(): Promise<void> {
   const [assets, notes, noteTypes] = await Promise.all([
     all<MediaAssetRecord>(STORES.mediaAssets),
@@ -207,6 +236,8 @@ export async function initializeCollection(seed: DefaultCollectionSeed, now = ne
   const existing = await one<CollectionMetadata>(STORES.metadata, 'collection')
   if (existing) {
     await migrateCollectionStateV3(existing)
+    const currentMetadata = await one<CollectionMetadata>(STORES.metadata, 'collection') ?? existing
+    await quarantineLegacyImportedScheduling(currentMetadata)
     await backfillMediaBindings()
     return
   }
@@ -290,13 +321,15 @@ export async function getCollectionSnapshot(options: { includeMedia?: boolean; t
   ])
   if (!metadata || !settings) throw new Error('The collection has not been initialized.')
   const useTest = options.testOverlay !== false && settings.installationMode === 'test'
+  const normalizedPersistentCards = persistentCards.map((card) => normalizeCardState(card))
+  const normalizedTestCards = testCards.map((card) => normalizeCardState(card))
   return {
     metadata,
     settings,
     decks,
     noteTypes,
     notes,
-    cards: useTest ? testCards : persistentCards,
+    cards: useTest ? normalizedTestCards : normalizedPersistentCards,
     reviewEvents: useTest ? [...reviewEvents, ...testEvents] : reviewEvents,
     activations,
     migrations,
@@ -548,12 +581,19 @@ export async function deleteNoteType(noteTypeId: string): Promise<void> {
   await transactionComplete(transaction)
 }
 
-export async function saveCard(card: CardRecord): Promise<void> {
+export type CardSaveIntent = 'state' | 'authoring'
+
+export async function saveCard(card: CardRecord, intent: CardSaveIntent = 'state'): Promise<void> {
   const normalized = normalizeCardState(card)
   if (!Number.isFinite(Date.parse(normalized.dueAt))) throw new Error('Card due date is invalid.')
   const coherent = normalized.fsrsState ? { ...normalized, dueSort: Date.parse(normalized.dueAt), fsrsState: { ...normalized.fsrsState, due: normalized.dueAt } } : normalized
-  const metadata = await one<CollectionMetadata>(STORES.metadata, 'collection')
+  const [metadata, settings] = await Promise.all([
+    one<CollectionMetadata>(STORES.metadata, 'collection'),
+    one<CollectionSettings>(STORES.settings, 'settings'),
+  ])
   if (!metadata) throw new Error('Collection metadata is missing.')
+  if (!settings) throw new Error('Collection settings are missing.')
+  if (settings.installationMode === 'test' && intent === 'state') throw new Error('Persistent card-state edits are disabled in Test mode.')
   const database = await openDatabase()
   const transaction = database.transaction([STORES.cards, STORES.metadata], 'readwrite')
   transaction.objectStore(STORES.cards).put(coherent)

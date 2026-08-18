@@ -12,6 +12,7 @@ export type CardOperationalStatus =
   | 'active'
   | 'suspended_by_user'
   | 'buried_session'
+  | 'buried_import'
   | 'dormant_by_pedagogy'
   | 'blocked_missing_media'
   | 'archived'
@@ -87,6 +88,17 @@ export interface NoteRecord extends AnkiIdentity {
 }
 
 export interface ImportedSchedulingState {
+  dueKind?: 'new_position' | 'unix_timestamp' | 'day' | 'unsupported'
+  effectiveDue?: number
+  newPosition?: number
+  dueInterpretationExact?: boolean
+  dueInterpretationReason?: string
+  timing?: {
+    creationSeconds: number
+    schedulerVersion: number
+    creationOffsetMinutesWest?: number
+    rolloverHour: number
+  }
   cardType: number
   queue: number
   due: number
@@ -115,6 +127,7 @@ export interface CardRecord extends AnkiIdentity {
   state: CardState
   userSuspended: boolean
   sessionBuried: boolean
+  importedBuried?: boolean
   dormantByPedagogy: boolean
   dueAt: string
   dueSort: number

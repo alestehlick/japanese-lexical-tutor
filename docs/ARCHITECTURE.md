@@ -31,9 +31,9 @@ The injected bridge accepts only token-scoped template-ready, typed-answer, hint
 
 ## Queue and scheduler
 
-Cards are ordered by due time. There is no arbitrary Print/Listening/Production rotation. Immediate siblings are avoided when another due note exists. A dormant Listening card can receive an explicit +15-minute target and is promoted once due; one unrelated card can interpose to avoid an immediate sibling. An already-active or mature Listening card is a no-op, and a user-suspended sibling is never silently activated. User suspension, session burial, pedagogical dormancy, and missing prompt media are independent non-actionable overlays.
+Cards are ordered by due time. There is no arbitrary Print/Listening/Production rotation. Immediate siblings are avoided when another due note exists. A dormant Listening card can receive an explicit +15-minute target and is promoted once due; one unrelated card can interpose to avoid an immediate sibling. An already-active or mature Listening card is a no-op, and a user-suspended sibling is never silently activated. User suspension, imported Anki burial, app-session burial, pedagogical dormancy, and missing prompt media are independent non-actionable overlays. Session cleanup clears only app-session burial; imported burial remains until explicitly unburied.
 
-FSRS remains the scheduling kernel. Production fuzz is enabled; deterministic tests inject `enableFuzz: false`. Imported due/memory state remains untouched before the first web grade. That grade transitions the card to native serialized `ts-fsrs` state using imported retention/weights when available.
+FSRS remains the scheduling kernel. Production fuzz is enabled; deterministic tests inject `enableFuzz: false`. Before the first web grade, Anki queue/due semantics remain explicit: new positions, intraday timestamps, and scheduler-day due values are kept distinct, with scheduler-day actionability recomputed from Anki's collection timing rather than frozen into an import-time timestamp. Filtered-deck state is preserved for audit but is not accepted as exact migration. Imported due/memory state remains untouched before the first web grade. That grade transitions the card to native serialized `ts-fsrs` state using imported retention/weights when available.
 
 ## Offline deployment
 

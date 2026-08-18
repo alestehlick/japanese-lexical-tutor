@@ -59,7 +59,7 @@ export default function NoteEditor(props: {
     try {
       await saveNote(note)
       const fresh = await getCollectionSnapshot({ includeMedia: false, testOverlay: false })
-      await Promise.all(fresh.cards.filter((card) => card.noteId === note.id && card.deckId !== deckId).map((card) => saveCard({ ...card, deckId })))
+      await Promise.all(fresh.cards.filter((card) => card.noteId === note.id && card.deckId !== deckId).map((card) => saveCard({ ...card, deckId }, 'authoring')))
       setStatus('Note saved. Generated cards were reconciled without resetting surviving schedules.')
       await props.onSaved()
     } catch (error) {

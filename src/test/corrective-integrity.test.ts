@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { applyMediaAvailability, matchMediaFiles } from '../collection/media'
+import { applyMediaAvailability, matchMediaFiles, replayMediaCandidates } from '../collection/media'
 import { reconcileGeneratedCards } from '../collection/generation'
-import { cardOperationalStatus } from '../collection/cardState'
+import { cardOperationalStatus, normalizeCardState } from '../collection/cardState'
 import { buildSandboxDocument, templateHasFirstKanaHint } from '../collection/template'
+import { ankiTimingToday, interpretAnkiDue } from '../collection/ankiScheduling'
 import type { CardRecord, CollectionSnapshot, DeckRecord, NativeReviewRecord, NoteRecord, NoteTypeRecord } from '../collection/types'
 import { selectNextCard } from '../domain/cardQueue'
 import { importedCardExactness } from '../import/ankiPackage'
 import { validateCollectionSnapshot } from '../import/validation'
 import { createFullBackup, parseFullBackup } from '../persistence/fullBackup'
 import { __resetDatabaseForTests } from '../persistence/db'
-import { activateListening, commitCardReview, deleteNote, enterTestMode, getCollectionSnapshot, initializeCollection, leaveTestMode, saveCard, saveMediaAssets, saveNote, saveNoteType, unburySessionCards } from '../persistence/collectionDb'
+import { activateListening, commitCardReview, deleteNote, enterTestMode, getCollectionSnapshot, initializeCollection, leaveTestMode, saveCard, saveMediaAssets, saveNote, saveNoteType, saveSettings, unburySessionCards } from '../persistence/collectionDb'
 import { DYNAMIC_LISTENING_DELAY_MS } from '../config'
 
 const deck: DeckRecord = { id: 'deck', name: 'Default', descriptionHtml: '' }
@@ -114,6 +115,93 @@ describe('corrective media and operational state invariants', () => {
   })
 })
 
+describe('Anki scheduling boundary invariants', () => {
+  it('interprets new positions, intraday timestamps, and interday learning from queue semantics', () => {
+    const now = new Date('2026-08-18T12:00:00.000Z')
+    const timing = { creationSeconds: Date.parse('2026-08-10T02:00:00.000Z') / 1000, schedulerVersion: 2, creationOffsetMinutesWest: 0, rolloverHour: 4 }
+    const today = ankiTimingToday(timing, now)
+    expect(today.exact).toBe(true)
+    expect(today.daysElapsed).toBe(8)
+
+    const fresh = interpretAnkiDue({ cardType: 0, queue: 0, due: 42, originalDue: 0, timing, now })
+    expect(fresh).toMatchObject({ dueKind: 'new_position', newPosition: 42, exact: true })
+    expect(fresh.dueAt.toISOString()).toBe(now.toISOString())
+
+    const intraday = interpretAnkiDue({ cardType: 3, queue: 1, due: 1_800_000_000, originalDue: 0, timing, now })
+    expect(intraday.dueKind).toBe('unix_timestamp')
+    expect(intraday.dueAt.toISOString()).toBe(new Date(1_800_000_000 * 1000).toISOString())
+    expect(intraday.exact).toBe(true)
+
+    const interday = interpretAnkiDue({ cardType: 3, queue: 3, due: today.daysElapsed + 2, originalDue: 0, timing, now })
+    expect(interday.dueKind).toBe('day')
+    expect(interday.dueAt.toISOString()).toBe(new Date(now.getTime() + 2 * 86_400_000).toISOString())
+    expect(interday.exact).toBe(true)
+  })
+
+  it('refuses exact migration for incompatible queue/type pairs and filtered-deck state', () => {
+    const now = new Date('2026-08-18T12:00:00.000Z')
+    const timing = { creationSeconds: Date.parse('2026-08-10T02:00:00.000Z') / 1000, schedulerVersion: 2, creationOffsetMinutesWest: 0, rolloverHour: 4 }
+    const today = ankiTimingToday(timing, now)
+    const incompatible = interpretAnkiDue({ cardType: 3, queue: 2, due: today.daysElapsed, originalDue: 0, timing, now })
+    expect(incompatible.exact).toBe(false)
+    expect(incompatible.reason).toMatch(/queue\/type/i)
+
+    const filtered = interpretAnkiDue({ cardType: 2, queue: 2, due: today.daysElapsed + 10, originalDue: today.daysElapsed + 3, originalDeckId: '99', timing, now })
+    expect(filtered.dueKind).toBe('day')
+    expect(filtered.effectiveDue).toBe(today.daysElapsed + 3)
+    expect(filtered.exact).toBe(false)
+    expect(filtered.reason).toMatch(/filtered-deck/i)
+
+    const invalidPosition = interpretAnkiDue({ cardType: 0, queue: 0, due: -1, originalDue: 0, timing, now })
+    expect(invalidPosition.exact).toBe(false)
+    expect(invalidPosition.reason).toMatch(/position/i)
+
+    const invalidTimestamp = interpretAnkiDue({ cardType: 1, queue: 1, due: 42, originalDue: 0, timing, now })
+    expect(invalidTimestamp.exact).toBe(false)
+    expect(invalidTimestamp.dueKind).toBe('unix_timestamp')
+  })
+
+  it('orders imported new cards by Anki new position instead of treating due as milliseconds', () => {
+    const now = new Date('2026-08-18T12:00:00.000Z')
+    const base = cards()[0]!
+    const imported = (id: string, position: number): CardRecord => ({
+      ...base, id, state: 'new', dueAt: now.toISOString(), dueSort: now.getTime(), fsrsState: undefined,
+      importedScheduling: {
+        cardType: 0, queue: 0, due: position, intervalDays: 0, easeFactorPermille: 0, repetitions: 0, lapses: 0, remainingSteps: 0,
+        originalDue: 0, rawData: '', dueKind: 'new_position', effectiveDue: position, newPosition: position, dueInterpretationExact: true,
+      },
+    })
+    const selected = selectNextCard({ cards: [imported('pos-42', 42), imported('pos-3', 3)], notes: [], now })
+    expect(selected.card?.id).toBe('pos-3')
+  })
+
+  it('keeps front-side replay restricted to prompt audio', () => {
+    const type = noteType(); const value = note()
+    const listening = applyMediaAvailability({ cards: cards(type, value), notes: [value], noteTypes: [type], assets: [] }).find((card) => card.learningRole === 'listening_to_lexeme')!
+    expect(replayMediaCandidates(listening, 'front')).toEqual(['listen.mp3'])
+    expect(replayMediaCandidates(listening, 'back')).toContain('word.mp3')
+    expect(replayMediaCandidates(listening, 'front')).not.toContain('word.mp3')
+  })
+
+  it('upgrades legacy imported burial into a durable imported-burial overlay', () => {
+    const base = cards()[0]!
+    const legacy = {
+      ...base,
+      source: 'anki_import' as const,
+      sessionBuried: true,
+      importedScheduling: {
+        cardType: 2, queue: -2, due: 10, intervalDays: 5, easeFactorPermille: 2500, repetitions: 3, lapses: 0, remainingSteps: 0,
+        originalDue: 0, rawData: '',
+      },
+    }
+    delete (legacy as Partial<CardRecord>).importedBuried
+    const normalized = normalizeCardState(legacy)
+    expect(normalized.importedBuried).toBe(true)
+    expect(normalized.sessionBuried).toBe(false)
+    expect(cardOperationalStatus(normalized)).toBe('buried_import')
+  })
+})
+
 describe('corrective authoring, activation, and history integrity', () => {
   beforeEach(async () => {
     await __resetDatabaseForTests()
@@ -165,6 +253,43 @@ describe('corrective authoring, activation, and history integrity', () => {
     expect(after.dueAt).toBe(mature.dueAt)
     expect(after.fsrsState).toEqual(mature.fsrsState)
     expect(snapshot.reviewEvents).toEqual([])
+  })
+
+  it('does not auto-unbury imported Anki burial at session cleanup', async () => {
+    let snapshot = await seed(); const card = snapshot.cards[0]!
+    await saveCard({ ...card, importedBuried: true, sessionBuried: false })
+    await unburySessionCards('persistent')
+    snapshot = await getCollectionSnapshot({ testOverlay: false })
+    const after = snapshot.cards.find((value) => value.id === card.id)!
+    expect(after.importedBuried).toBe(true)
+    expect(after.sessionBuried).toBe(false)
+    expect(cardOperationalStatus(after)).toBe('buried_import')
+  })
+
+  it('rejects persistent card-state mutation while Test mode is active', async () => {
+    const snapshot = await seed(); const card = snapshot.cards[0]!
+    await enterTestMode()
+    await expect(saveCard({ ...card, dueAt: '2040-01-01T00:00:00.000Z', dueSort: Date.parse('2040-01-01T00:00:00.000Z') })).rejects.toThrow(/disabled in Test mode/)
+    const persistent = await getCollectionSnapshot({ testOverlay: false })
+    expect(persistent.cards.find((value) => value.id === card.id)?.dueAt).toBe(card.dueAt)
+    await leaveTestMode()
+  })
+
+  it('quarantines a pre-fix imported schedule instead of trusting an old live classification', async () => {
+    const snapshot = await seed(); const card = snapshot.cards[0]!
+    await saveCard({
+      ...card,
+      source: 'anki_import',
+      importedScheduling: {
+        cardType: 0, queue: 0, due: 42, intervalDays: 0, easeFactorPermille: 0, repetitions: 0, lapses: 0, remainingSteps: 0, originalDue: 0, rawData: '',
+      },
+    })
+    await saveSettings({ ...snapshot.settings, installationMode: 'live', installationReason: 'Legacy importer marked this exact.' })
+    await initializeCollection({ decks: [], noteTypes: [], notes: [], cards: [], mediaFilenames: [] }, new Date('2026-08-18T13:00:00Z'))
+    const after = await getCollectionSnapshot({ testOverlay: false })
+    expect(after.settings.installationMode).toBe('unmigrated')
+    expect(after.settings.installationReason).toMatch(/re-import/i)
+    expect(after.migrations.some((migration) => migration.id === 'queue-aware-import-scheduling-invalidation')).toBe(true)
   })
 
   it('makes active/mature Listening activation a no-op and respects manual suspension', async () => {
@@ -242,6 +367,24 @@ describe('corrective authoring, activation, and history integrity', () => {
 })
 
 describe('validation and sandbox hardening', () => {
+  it('enforces semantic StableID uniqueness even when imported field metadata does not mark it unique', async () => {
+    const type = noteType()
+    const stable = type.fields.find((field) => field.name === 'StableID')!
+    stable.unique = undefined
+    const original = note()
+    const duplicateFields = [...original.fields]
+    duplicateFields[stable.ordinal] = original.stableId!.toLocaleLowerCase('en-US')
+    const duplicate: NoteRecord = { ...original, id: 'duplicate-note', ankiId: '999999', ankiGuid: 'duplicate-guid', stableId: duplicateFields[stable.ordinal], fields: duplicateFields }
+    const evaluatedCards = applyMediaAvailability({ cards: cards(type, original), notes: [original, duplicate], noteTypes: [type], assets: [] })
+    const snapshot = {
+      metadata: { id: 'collection' as const, schemaVersion: 3, collectionId: 'x', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() },
+      settings: { id: 'settings' as const, requestedRetention: .9, typingEnabled: true, productionFuzzEnabled: true, mediaNamingRules: [], installationMode: 'unmigrated' as const, installationReason: 'test', updatedAt: new Date(0).toISOString() },
+      decks: [deck], noteTypes: [type], notes: [original, duplicate], cards: evaluatedCards, reviewEvents: [], activations: [], migrations: [], media: [],
+    } satisfies CollectionSnapshot
+    const result = await validateCollectionSnapshot(snapshot)
+    expect(result.errors.some((error) => /Duplicate StableID/i.test(error))).toBe(true)
+  })
+
   it('rejects malformed FSRS values and due mismatches', async () => {
     const type = noteType(); const value = note(); const generated = cards(type, value)
     const bad = { ...generated[0]!, dueAt: '2030-01-01T00:00:00.000Z', dueSort: Date.parse('2030-01-01T00:00:00.000Z'), fsrsState: { ...generated[0]!.fsrsState!, due: '2029-01-01T00:00:00.000Z', stability: Number.NaN, difficulty: 11, reps: -1 } }
@@ -251,7 +394,7 @@ describe('validation and sandbox hardening', () => {
 
   it('requires complete finite mature FSRS imports for exactness', () => {
     const card = cards()[0]!
-    const mature: CardRecord = { ...card, state: 'review', importedScheduling: { cardType: 2, queue: 2, due: 10, intervalDays: 10, easeFactorPermille: 2500, repetitions: 3, lapses: 1, remainingSteps: 0, originalDue: 0, rawData: '', memoryState: { stability: 10, difficulty: 5 }, desiredRetention: .9, lastReviewTimeSeconds: 1_700_000_000 } }
+    const mature: CardRecord = { ...card, state: 'review', fsrsState: undefined, importedScheduling: { cardType: 2, queue: 2, due: 10, intervalDays: 10, easeFactorPermille: 2500, repetitions: 3, lapses: 1, remainingSteps: 0, originalDue: 0, rawData: '', dueKind: 'day', effectiveDue: 10, dueInterpretationExact: true, memoryState: { stability: 10, difficulty: 5 }, desiredRetention: .9, lastReviewTimeSeconds: 1_700_000_000 } }
     const configured: DeckRecord = { ...deck, importedConfig: { desiredRetention: .9, fsrsParameters: Array(21).fill(.2) } }
     expect(importedCardExactness(mature, configured, new Date('2026-08-18T00:00:00Z')).exact).toBe(true)
     expect(importedCardExactness({ ...mature, importedScheduling: { ...mature.importedScheduling!, memoryState: { stability: -1, difficulty: 20 } } }, configured).exact).toBe(false)

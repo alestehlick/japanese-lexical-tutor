@@ -71,13 +71,16 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
     if (sortFields.length !== 1 || sortFields[0]?.ordinal !== noteType.sortFieldOrdinal) errors.push(`Note type ${noteType.name} has incoherent sort-field identity.`)
     const templateOrdinals = noteType.templates.filter((template) => !template.archivedAt).map((template) => template.ordinal).sort((a, b) => a - b)
     if (templateOrdinals.some((ordinal, index) => ordinal !== index)) errors.push(`Note type ${noteType.name} has invalid template ordering.`)
-    const stableField = noteType.fields.find((field) => field.name === 'StableID' && field.unique)
-    if (stableField) {
-      const participating = snapshot.notes.filter((note) => !note.archivedAt && note.noteTypeId === noteType.id)
-      const semantic = noteType.templates.some((template) => !template.archivedAt && template.learningRole !== 'generic')
+    const semantic = noteType.templates.some((template) => !template.archivedAt && template.learningRole !== 'generic')
+    const stableField = noteType.fields.find((field) => field.name === 'StableID')
+    const participating = snapshot.notes.filter((note) => !note.archivedAt && note.noteTypeId === noteType.id)
+    if (semantic && !stableField) {
+      errors.push(`Semantic note type ${noteType.name} requires a StableID field.`)
+    } else if (stableField && (semantic || stableField.unique)) {
       if (semantic) for (const note of participating) if (!note.fields[stableField.ordinal]?.trim()) errors.push(`Vocabulary note ${note.id} requires a non-empty StableID for semantic-role mapping.`)
       const stableIds = participating.map((note) => note.fields[stableField.ordinal]?.trim()).filter(Boolean) as string[]
-      for (const id of duplicates(stableIds)) errors.push(`Duplicate declared-unique StableID ${id} in ${noteType.name}.`)
+      const duplicateIds = duplicates(stableIds.map((value) => value.toLocaleLowerCase('en-US')))
+      for (const id of duplicateIds) errors.push(`Duplicate StableID ${id} in ${noteType.name}.`)
     }
     const sample = snapshot.notes.find((note) => note.noteTypeId === noteType.id)
     if (sample) for (const template of noteType.templates.filter((value) => !value.archivedAt)) {
@@ -87,6 +90,7 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
       }
     }
   }
+  let inexactImportedDueCards = 0
   for (const card of snapshot.cards) {
     if (!card.id || !card.noteId || !card.deckId || !card.templateId || !Array.isArray(card.promptRequiredMedia) || !Array.isArray(card.missingPromptMedia) || !Array.isArray(card.supplementaryMedia)) {
       errors.push('A card has invalid identity, references, or media-requirement data.')
@@ -104,7 +108,20 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
     }
     const imported = card.importedScheduling
     if (imported && (!Number.isInteger(imported.repetitions) || imported.repetitions < 0 || !Number.isInteger(imported.lapses) || imported.lapses < 0 || !Number.isFinite(imported.intervalDays) || imported.intervalDays < 0)) errors.push(`Card ${card.id} has invalid imported scheduler counters.`)
+    if (imported?.dueKind) {
+      if (!['new_position', 'unix_timestamp', 'day', 'unsupported'].includes(imported.dueKind)) errors.push(`Card ${card.id} has an invalid imported due kind.`)
+      if (!Number.isFinite(imported.effectiveDue)) errors.push(`Card ${card.id} has an invalid imported effective due value.`)
+      if (imported.dueKind === 'new_position' && (!Number.isInteger(imported.newPosition) || imported.newPosition! < 0)) errors.push(`Card ${card.id} has an invalid imported new-card position.`)
+      if (imported.timing && (
+        !Number.isFinite(imported.timing.creationSeconds) || imported.timing.creationSeconds <= 0
+        || ![1, 2].includes(imported.timing.schedulerVersion)
+        || !Number.isInteger(imported.timing.rolloverHour) || imported.timing.rolloverHour < 0 || imported.timing.rolloverHour > 23
+        || (imported.timing.creationOffsetMinutesWest !== undefined && !Number.isFinite(imported.timing.creationOffsetMinutesWest))
+      )) errors.push(`Card ${card.id} has invalid imported scheduler timing metadata.`)
+      if (imported.dueInterpretationExact === false) inexactImportedDueCards += 1
+    }
   }
+  if (inexactImportedDueCards) warnings.push(`${inexactImportedDueCards} imported card(s) have due/queue semantics that are preserved for inspection but cannot enter exact live migration.`)
   for (const review of snapshot.reviewEvents) {
     if (!cardIds.has(review.cardId)) errors.push(`Review ${review.eventId} references missing card ${review.cardId}.`)
     if (!noteIds.has(review.noteId)) errors.push(`Review ${review.eventId} references missing note ${review.noteId}.`)
@@ -153,6 +170,7 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
   if (missingSupplementaryCards) warnings.push(`${missingSupplementaryCards} card(s) are missing supplementary answer media; they remain actionable when their prompts are otherwise available.`)
   if (!['unmigrated', 'test', 'live'].includes(snapshot.settings.installationMode)) errors.push('Installation mode is invalid.')
   if (snapshot.settings.installationMode === 'live' && snapshot.metadata.sourcePackage?.schedulingFidelity !== 'exact') errors.push('Live mode requires an exact validated scheduling migration.')
+  if (snapshot.settings.installationMode === 'live' && snapshot.cards.some((card) => card.source === 'anki_import' && card.importedScheduling && card.importedScheduling.dueInterpretationExact !== true)) errors.push('Live mode requires queue-aware exact due interpretation for every imported card; re-import the APKG.')
   if (snapshot.settings.installationMode !== 'test' && snapshot.reviewEvents.some((event) => event.source === 'web_test')) errors.push('Disposable test review events are present outside Test mode.')
   return { errors, warnings }
 }

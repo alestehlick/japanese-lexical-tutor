@@ -5,6 +5,7 @@ import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url'
 import { createSchedulerState } from '../fsrs/adapter'
 import { appId, bytesToBase64, mediaAssetId, sha256 } from '../collection/ids'
 import { applyMediaAvailability, matchMediaFiles } from '../collection/media'
+import { interpretAnkiDue, type AnkiTimingSource } from '../collection/ankiScheduling'
 import {
   decodeModernMediaManifest,
   decodeProto,
@@ -211,6 +212,7 @@ function modernDecks(database: Database): DeckRecord[] {
     const normalBytes = protoBytes(kind, 1)
     const normal = normalBytes ? decodeProto(normalBytes) : undefined
     const configId = normal ? String(protoVarint(normal, 1)) : undefined
+    const desiredRetentionOverride = normal ? protoFloat32(normal, 10) : undefined
     const configBytes = configId ? configs.get(configId) : undefined
     const config = configBytes ? decodeProto(configBytes) : undefined
     return {
@@ -223,9 +225,9 @@ function modernDecks(database: Database): DeckRecord[] {
       rawCommonBase64: bytesToBase64(blob(row.common)),
       rawKindBase64: bytesToBase64(kindBytes),
       importedConfig: config ? {
-        desiredRetention: protoFloat32(config, 37),
+        desiredRetention: desiredRetentionOverride ?? protoFloat32(config, 37),
         fsrsParameters: protoPackedFloat32(config, 6).length ? protoPackedFloat32(config, 6) : protoPackedFloat32(config, 5),
-        raw: { configId, base64: bytesToBase64(configBytes!) },
+        raw: { configId, desiredRetentionOverride, base64: bytesToBase64(configBytes!) },
       } : undefined,
     }
   })
@@ -263,18 +265,44 @@ function cardState(type: number): CardRecord['state'] {
   return type === 1 ? 'learning' : type === 2 ? 'review' : type === 3 ? 'relearning' : 'new'
 }
 
-function dueAt(type: number, due: number, creationSeconds: number, now: Date): Date {
-  // Anki type owns the underlying scheduling semantics; negative queue values
-  // are only suspension/bury overlays and must not erase the due state.
-  if (type === 1 || type === 3) return new Date(due * 1000)
-  if (type === 2) return new Date((creationSeconds + due * 86_400) * 1000)
-  return new Date(now.getTime() + Math.max(0, due))
+function configScalar(value: SqlValue | undefined): unknown {
+  if (value === null || value === undefined) return undefined
+  const raw = value instanceof Uint8Array ? new TextDecoder().decode(value) : String(value)
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
+}
+
+function ankiTimingSource(database: Database): AnkiTimingSource {
+  const col = rows(database, 'select * from col limit 1')[0]
+  if (!col) throw new Error('The Anki collection has no col row.')
+  const config: Record<string, unknown> = {}
+  if ('conf' in col && text(col.conf).trim()) {
+    const parsed = parseJson<Record<string, unknown>>(text(col.conf), 'collection configuration')
+    Object.assign(config, parsed)
+  }
+  const tables = new Set(rows(database, "select name from sqlite_master where type='table'").map((row) => text(row.name)))
+  if (tables.has('config')) {
+    for (const row of rows(database, 'select key, val from config')) config[text(row.KEY ?? row.key)] = configScalar(row.val)
+  }
+  const numeric = (key: string): number | undefined => {
+    const value = Number(config[key])
+    return Number.isFinite(value) ? value : undefined
+  }
+  return {
+    creationSeconds: number(col.crt),
+    schedulerVersion: numeric('schedVer') ?? 1,
+    creationOffsetMinutesWest: numeric('creationOffset'),
+    rolloverHour: numeric('rollover') ?? 4,
+  }
 }
 
 function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], decks: DeckRecord[], now: Date): { notes: NoteRecord[]; cards: CardRecord[]; reviews: CollectionReviewRecord[] } {
   const noteTypeByAnkiId = new Map(noteTypes.map((noteType) => [noteType.ankiId!, noteType]))
   const deckByAnkiId = new Map(decks.map((deck) => [deck.ankiId!, deck]))
-  const creationSeconds = number(rows(database, 'select crt from col limit 1')[0]?.crt)
+  const timing = ankiTimingSource(database)
   const notes = rows(database, 'select * from notes order by id').map((row): NoteRecord => {
     const noteType = noteTypeByAnkiId.get(text(row.mid))
     if (!noteType) throw new Error(`Note ${text(row.id)} references missing note type ${text(row.mid)}.`)
@@ -312,7 +340,11 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
     const rawData = text(row.data)
     const data = parseCardData(rawData)
     const id = appId('card', text(row.id))
-    const due = dueAt(type, number(row.due), creationSeconds, now)
+    const rawDue = number(row.due)
+    const originalDue = number(row.odue)
+    const originalDeckNumber = number(row.odid)
+    const originalDeckId = originalDeckNumber !== 0 ? String(originalDeckNumber) : undefined
+    const due = interpretAnkiDue({ cardType: type, queue, due: rawDue, originalDue, originalDeckId, timing, now })
     const decisionField = noteType.fields.find((field) => field.name === 'ListeningDecision')
     const explicitlyAdaptive = template.learningRole === 'listening_to_lexeme' && decisionField && note.fields[decisionField.ordinal] === 'adaptive'
     return {
@@ -325,24 +357,31 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
       learningRole: template.learningRole,
       state: cardState(type),
       userSuspended: queue === -1,
-      sessionBuried: queue === -2 || queue === -3,
+      sessionBuried: false,
+      importedBuried: queue === -2 || queue === -3,
       dormantByPedagogy: Boolean(type === 0 && explicitlyAdaptive),
-      dueAt: due.toISOString(),
-      dueSort: due.getTime(),
+      dueAt: due.dueAt.toISOString(),
+      dueSort: due.dueAt.getTime(),
       flags: number(row.flags),
       modifiedAtSeconds: number(row.mod),
       updateSequenceNumber: number(row.usn),
       importedScheduling: {
+        dueKind: due.dueKind,
+        effectiveDue: due.effectiveDue,
+        newPosition: due.newPosition,
+        dueInterpretationExact: due.exact,
+        dueInterpretationReason: due.reason,
+        timing,
         cardType: type,
         queue,
-        due: number(row.due),
+        due: rawDue,
         intervalDays: number(row.ivl),
         easeFactorPermille: number(row.factor),
         repetitions: number(row.reps),
         lapses: number(row.lapses),
         remainingSteps: number(row.left),
-        originalDue: number(row.odue),
-        originalDeckId: text(row.odid) || undefined,
+        originalDue,
+        originalDeckId,
         rawData,
         memoryState: typeof data.s === 'number' && typeof data.d === 'number' ? { stability: data.s, difficulty: data.d } : undefined,
         desiredRetention: typeof data.dr === 'number' ? data.dr : undefined,
@@ -350,7 +389,7 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
         lastReviewTimeSeconds: typeof data.lrt === 'number' ? data.lrt : undefined,
         customData: typeof data.cd === 'string' ? data.cd : undefined,
       },
-      fsrsState: type === 0 ? createSchedulerState(id, due).card : undefined,
+      fsrsState: type === 0 ? createSchedulerState(id, due.dueAt).card : undefined,
       promptRequiredMedia: [],
       missingPromptMedia: [],
       supplementaryMedia: [],
@@ -420,7 +459,19 @@ function mediaMime(filename: string): string {
 
 export function importedCardExactness(card: CardRecord, deck: DeckRecord | undefined, now = new Date()): { exact: boolean; missingMemory: boolean; invalidParameters: boolean } {
   const imported = card.importedScheduling
-  if (!imported || card.state === 'new') return { exact: true, missingMemory: false, invalidParameters: false }
+  if (!imported) return { exact: false, missingMemory: card.state !== 'new', invalidParameters: card.state !== 'new' }
+  const dueExact = imported.dueInterpretationExact === true
+  const dueShapeValid = Number.isFinite(Date.parse(card.dueAt)) && card.dueSort === Date.parse(card.dueAt)
+  if (card.state === 'new') {
+    const exact = dueExact
+      && imported.dueKind === 'new_position'
+      && Number.isFinite(imported.newPosition)
+      && imported.newPosition! >= 0
+      && Number.isInteger(imported.repetitions) && imported.repetitions >= 0
+      && Number.isInteger(imported.lapses) && imported.lapses >= 0
+      && dueShapeValid
+    return { exact, missingMemory: false, invalidParameters: false }
+  }
   const memory = imported.memoryState
   const retention = imported.desiredRetention ?? deck?.importedConfig?.desiredRetention
   const weights = deck?.importedConfig?.fsrsParameters
@@ -429,7 +480,9 @@ export function importedCardExactness(card: CardRecord, deck: DeckRecord | undef
   const lastReviewRequired = card.state === 'review' || card.state === 'relearning' || imported.repetitions > 0
   const lastReview = imported.lastReviewTimeSeconds
   const valid = Boolean(
-    memory
+    dueExact
+    && dueShapeValid
+    && memory
     && Number.isFinite(memory.stability) && memory.stability >= 0
     && Number.isFinite(memory.difficulty) && memory.difficulty >= 1 && memory.difficulty <= 10
     && Number.isFinite(retention) && retention! >= 0.75 && retention! <= 0.99
@@ -437,21 +490,19 @@ export function importedCardExactness(card: CardRecord, deck: DeckRecord | undef
     && Number.isInteger(imported.repetitions) && imported.repetitions >= 0
     && Number.isInteger(imported.lapses) && imported.lapses >= 0
     && Number.isFinite(imported.intervalDays) && imported.intervalDays >= 0
-    && Number.isFinite(Date.parse(card.dueAt)) && card.dueSort === Date.parse(card.dueAt)
     && (!lastReviewRequired || (Number.isFinite(lastReview) && lastReview! > 0 && lastReview! * 1000 <= now.getTime() + 86_400_000))
-    && [-3, -2, -1, 0, 1, 2, 3, 4].includes(imported.queue)
-    && [1, 2, 3].includes(imported.cardType),
   )
   return { exact: valid, missingMemory, invalidParameters }
 }
 
 function makeReport(filename: string, version: ImportValidationReport['packageVersion'], collectionFilename: string, snapshot: CollectionSnapshot, validation: CollectionValidationResult, now: Date): ImportValidationReport {
   const importedScheduling = snapshot.cards.filter((card) => card.importedScheduling)
-  const matureAudit = importedScheduling.filter((card) => card.state !== 'new').map((card) => ({ card, result: importedCardExactness(card, snapshot.decks.find((deck) => deck.id === card.deckId), now) }))
-  const inexact = matureAudit.filter(({ result }) => !result.exact).length
+  const schedulingAudit = importedScheduling.map((card) => ({ card, result: importedCardExactness(card, snapshot.decks.find((deck) => deck.id === card.deckId), now) }))
+  const matureAudit = schedulingAudit.filter(({ card }) => card.state !== 'new')
+  const inexact = schedulingAudit.filter(({ result }) => !result.exact).length
   const hasHistory = snapshot.reviewEvents.some((event) => event.source === 'anki_import')
   const relevant = importedScheduling.filter((card) => card.state !== 'new')
-  const exact = hasHistory && matureAudit.every(({ result }) => result.exact)
+  const exact = hasHistory && schedulingAudit.every(({ result }) => result.exact)
   const schedulingFidelity: ImportValidationReport['schedulingFidelity'] = !hasHistory
     ? 'absent'
     : exact
@@ -461,7 +512,7 @@ function makeReport(filename: string, version: ImportValidationReport['packageVe
         : 'preserved_initial_state'
   const warnings: string[] = [...validation.warnings]
   if (!hasHistory) warnings.push('Scheduling history was not included in this package.')
-  if (hasHistory && !exact) warnings.push('The imported due state and history are preserved, but one or more cards lack directly representable FSRS memory/configuration data.')
+  if (hasHistory && !exact) warnings.push('The imported state and history are preserved, but one or more cards have scheduling semantics, filtered-deck state, FSRS memory, or configuration that cannot be continued exactly.')
   const roleAssignments = { generic: 0, print_to_sound: 0, listening_to_lexeme: 0, anchored_production: 0 } satisfies Record<LearningRole, number>
   snapshot.cards.forEach((card) => roleAssignments[card.learningRole]++)
   return {
@@ -475,7 +526,7 @@ function makeReport(filename: string, version: ImportValidationReport['packageVe
     reviewLogEntries: snapshot.reviewEvents.length,
     mediaFiles: snapshot.media.length,
     suspendedCards: snapshot.cards.filter((card) => card.userSuspended).length,
-    buriedCards: snapshot.cards.filter((card) => card.sessionBuried).length,
+    buriedCards: snapshot.cards.filter((card) => card.sessionBuried || card.importedBuried).length,
     newCards: snapshot.cards.filter((card) => card.state === 'new').length,
     learningCards: snapshot.cards.filter((card) => card.state === 'learning' || card.state === 'relearning').length,
     reviewCards: snapshot.cards.filter((card) => card.state === 'review').length,

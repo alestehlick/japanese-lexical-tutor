@@ -4,6 +4,7 @@ import { normalizeJapaneseInput } from '../domain/answer'
 import { cardSchedulerState, previewCardReview } from '../fsrs/cardScheduler'
 import { formatInterval } from '../fsrs/adapter'
 import { renderAnkiTemplate, templateHasFirstKanaHint } from '../collection/template'
+import { isAudioFilename, replayMediaCandidates } from '../collection/media'
 import type {
   CardRecord,
   CollectionSettings,
@@ -97,10 +98,14 @@ export function CollectionReviewer(props: {
   }
 
   async function replayAudio() {
-    const required = new Set([...props.card.promptRequiredMedia, ...props.card.supplementaryMedia].map((filename) => filename.toLowerCase()))
-    const asset = props.media.find((candidate) => required.has(candidate.filename.toLowerCase()))
+    const replayingPrompt = !revealed
+    const candidates = replayMediaCandidates(props.card, replayingPrompt ? 'front' : 'back')
+    const required = new Set(candidates.map((filename) => filename.toLowerCase()))
+    const asset = props.media.find((candidate) => required.has(candidate.filename.toLowerCase()) && (candidate.mimeType.startsWith('audio/') || isAudioFilename(candidate.filename)))
     if (!asset) {
-      setAudioFailure('The required audio file is not available in the local media library.')
+      setAudioFailure(replayingPrompt
+        ? 'The prompt audio file is not available in the local media library.'
+        : 'The answer audio file is not available in the local media library.')
       return
     }
     appAudio.current?.element.pause()
@@ -111,7 +116,7 @@ export function CollectionReviewer(props: {
     element.setAttribute('playsinline', '')
     appAudio.current = { element, url }
     element.addEventListener('playing', () => setAudioFailure(''), { once: true })
-    element.addEventListener('playing', () => setPromptAudioPlayed(true), { once: true })
+    if (replayingPrompt) element.addEventListener('playing', () => setPromptAudioPlayed(true), { once: true })
     element.addEventListener('ended', () => {
       URL.revokeObjectURL(url)
       if (appAudio.current?.url === url) appAudio.current = null

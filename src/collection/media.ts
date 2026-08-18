@@ -67,6 +67,11 @@ export function mediaRequirementsForCard(card: CardRecord, note: NoteRecord, not
   }
 }
 
+export function replayMediaCandidates(card: CardRecord, side: 'front' | 'back'): string[] {
+  if (side === 'front') return [...card.promptRequiredMedia]
+  return card.supplementaryMedia.length ? [...card.supplementaryMedia] : [...card.promptRequiredMedia]
+}
+
 export interface MediaMatchReport {
   assets: MediaAssetRecord[]
   exact: number

@@ -88,6 +88,8 @@ async function legacyDueStatePackage(): Promise<Uint8Array> {
     { id: 203, type: 0, queue: -1, due: 42, ivl: 0, reps: 0, lapses: 0 },
     { id: 204, type: 1, queue: -1, due: 1_800_000_000, ivl: 0, reps: 1, lapses: 0 },
     { id: 205, type: 3, queue: -3, due: 1_800_000_100, ivl: 5, reps: 6, lapses: 2 },
+    { id: 206, type: 1, queue: 3, due: 1_100, ivl: 0, reps: 2, lapses: 0 },
+    { id: 207, type: 3, queue: 3, due: 1_101, ivl: 5, reps: 7, lapses: 2 },
   ]
   for (const [index, value] of definitions.entries()) {
     const nid = 100 + index
@@ -101,6 +103,7 @@ async function modernPackage(): Promise<Uint8Array> {
   const SQL = await initSqlJs()
   const db = new SQL.Database()
   db.run('create table col (crt integer)')
+  db.run('create table config (KEY text, usn integer, mtime_secs integer, val blob)')
   db.run('create table notetypes (id integer, name text, mtime_secs integer, usn integer, config blob)')
   db.run('create table fields (ntid integer, ord integer, name text, config blob)')
   db.run('create table templates (ntid integer, ord integer, name text, mtime_secs integer, config blob)')
@@ -111,10 +114,13 @@ async function modernPackage(): Promise<Uint8Array> {
   db.run('create table revlog (id integer, cid integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer)')
   const ntConfig = concat(pVarint(1, 0), pVarint(2, 0), pString(3, '.card{}'))
   const template = concat(pString(1, '{{Front}} [sound:{{Audio}}]'), pString(2, '{{FrontSide}}'))
-  const normalDeck = concat(pVarint(1, 1), pString(4, '<b>Deck</b>'))
+  const normalDeck = concat(pVarint(1, 1), pString(4, '<b>Deck</b>'), pFloat(10, 0.95))
   const weights = Array.from({ length: 21 }, (_, index) => 0.2 + index / 10)
   const deckConfig = concat(packedFloats(6, weights), pFloat(37, 0.9))
   db.run('insert into col values (?)', [1_700_000_000])
+  db.run('insert into config values (?, ?, ?, ?)', ['schedVer', 0, 0, encoder.encode('2')])
+  db.run('insert into config values (?, ?, ?, ?)', ['creationOffset', 0, 0, encoder.encode('0')])
+  db.run('insert into config values (?, ?, ?, ?)', ['rollover', 0, 0, encoder.encode('4')])
   db.run('insert into notetypes values (?, ?, ?, ?, ?)', [10, 'Modern audio', 1, 0, ntConfig])
   db.run('insert into fields values (?, ?, ?, ?)', [10, 0, 'Front', new Uint8Array()])
   db.run('insert into fields values (?, ?, ?, ?)', [10, 1, 'Audio', new Uint8Array()])
@@ -293,6 +299,7 @@ describe('Anki package compatibility', () => {
     expect(result.report.schedulingFidelity).toBe('exact')
     expect(result.report.canEnterLive).toBe(true)
     expect(result.snapshot.decks[0]?.importedConfig?.fsrsParameters).toHaveLength(21)
+    expect(result.snapshot.decks[0]?.importedConfig?.desiredRetention).toBeCloseTo(0.95)
     expect(result.snapshot.cards[0]?.userSuspended).toBe(true)
     expect(result.snapshot.cards[0]?.flags).toBe(3)
     expect(result.snapshot.cards[0]?.importedScheduling?.repetitions).toBe(3)
@@ -304,23 +311,33 @@ describe('Anki package compatibility', () => {
     expect(new Uint8Array(await result.snapshot.media[0]!.blob.arrayBuffer())).toEqual(encoder.encode('audio'))
   })
 
-  it('preserves suspended/buried review due state, new ordering, and learning timestamps', async () => {
+  it('preserves Anki queue-dependent due semantics, new ordering, and imported burial', async () => {
     const now = new Date('2026-08-18T00:00:00Z')
     const result = await decodeAnkiPackage({ name: 'due-states.apkg', bytes: await legacyDueStatePackage() }, now)
     const byId = new Map(result.snapshot.cards.map((card) => [card.ankiId, card]))
-    const suspendedReview = byId.get('201')!; const buriedReview = byId.get('202')!; const suspendedNew = byId.get('203')!; const learning = byId.get('204')!; const relearning = byId.get('205')!
+    const suspendedReview = byId.get('201')!; const buriedReview = byId.get('202')!; const suspendedNew = byId.get('203')!; const learning = byId.get('204')!; const relearning = byId.get('205')!; const dayLearn = byId.get('206')!; const dayRelearn = byId.get('207')!
+    const daysElapsed = Math.trunc((now.getTime() / 1000 - 1_700_000_000) / 86_400)
     expect(suspendedReview.userSuspended).toBe(true)
+    expect(suspendedReview.importedScheduling?.dueKind).toBe('day')
     expect(suspendedReview.importedScheduling?.due).toBe(10)
-    expect(suspendedReview.dueAt).toBe(new Date((1_700_000_000 + 10 * 86_400) * 1000).toISOString())
+    expect(suspendedReview.importedScheduling?.originalDeckId).toBeUndefined()
+    expect(suspendedReview.dueAt).toBe(new Date(now.getTime() + (10 - daysElapsed) * 86_400_000).toISOString())
     expect({ ...suspendedReview, userSuspended: false }.dueAt).toBe(suspendedReview.dueAt)
-    expect(buriedReview.sessionBuried).toBe(true)
-    expect(buriedReview.dueAt).toBe(new Date((1_700_000_000 + 20 * 86_400) * 1000).toISOString())
-    expect({ ...buriedReview, sessionBuried: false }.dueAt).toBe(buriedReview.dueAt)
+    expect(buriedReview.importedBuried).toBe(true)
+    expect(buriedReview.sessionBuried).toBe(false)
+    expect(buriedReview.importedScheduling?.dueKind).toBe('day')
+    expect({ ...buriedReview, importedBuried: false }.dueAt).toBe(buriedReview.dueAt)
     expect(suspendedNew.state).toBe('new')
-    expect(suspendedNew.importedScheduling?.due).toBe(42)
-    expect(suspendedNew.dueAt).toBe(new Date(now.getTime() + 42).toISOString())
+    expect(suspendedNew.importedScheduling?.dueKind).toBe('new_position')
+    expect(suspendedNew.importedScheduling?.newPosition).toBe(42)
+    expect(suspendedNew.dueAt).toBe(now.toISOString())
+    expect(learning.importedScheduling?.dueKind).toBe('unix_timestamp')
     expect(learning.dueAt).toBe(new Date(1_800_000_000 * 1000).toISOString())
+    expect(relearning.importedBuried).toBe(true)
+    expect(relearning.importedScheduling?.dueKind).toBe('unix_timestamp')
     expect(relearning.dueAt).toBe(new Date(1_800_000_100 * 1000).toISOString())
+    expect(dayLearn.importedScheduling?.dueKind).toBe('day')
+    expect(dayRelearn.importedScheduling?.dueKind).toBe('day')
   })
 
   it('rejects missing template ordinals and deck references instead of falling back', async () => {
@@ -361,7 +378,7 @@ describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
         packageVersion: result.report.packageVersion,
         notes: result.report.notes, cards: result.report.cards, reviewLogEntries: result.report.reviewLogEntries, mediaFiles: result.report.mediaFiles,
         suspendedCards: result.report.suspendedCards, buriedCards: result.report.buriedCards, schedulingFidelity: result.report.schedulingFidelity,
-        exactMatureCards: result.report.exactMatureCards, inexactMatureCards: result.report.inexactCards,
+        exactMatureCards: result.report.exactMatureCards, inexactCards: result.report.inexactCards,
         missingMemoryStateCards: result.report.missingMemoryStateCards, invalidParameterCards: result.report.invalidParameterCards,
         learningCards: result.report.learningCards, relearningCards: result.report.relearningCards, dueStateSummary: result.report.dueStateSummary, roleAudit,
       }, null, 2))
@@ -372,11 +389,13 @@ describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
         const deck = result.snapshot.decks.find((candidate) => candidate.id === card.deckId)
         console.log(JSON.stringify({
           ankiCardId: ankiId, type: card.importedScheduling?.cardType, queue: card.importedScheduling?.queue,
-          rawDue: card.importedScheduling?.due, interpretedDue: card.dueAt, interval: card.importedScheduling?.intervalDays,
+          rawDue: card.importedScheduling?.due, dueKind: card.importedScheduling?.dueKind, effectiveDue: card.importedScheduling?.effectiveDue,
+          newPosition: card.importedScheduling?.newPosition ?? null, dueInterpretationExact: card.importedScheduling?.dueInterpretationExact, dueInterpretationReason: card.importedScheduling?.dueInterpretationReason ?? null,
+          interpretedDue: card.dueAt, interval: card.importedScheduling?.intervalDays,
           reps: card.importedScheduling?.repetitions, lapses: card.importedScheduling?.lapses, memoryState: card.importedScheduling?.memoryState ?? null,
           desiredRetention: card.importedScheduling?.desiredRetention ?? deck?.importedConfig?.desiredRetention ?? null,
           deckFsrsParameters: deck?.importedConfig?.fsrsParameters ? `${deck.importedConfig.fsrsParameters.length} finite=${deck.importedConfig.fsrsParameters.every(Number.isFinite)}` : 'missing',
-          userSuspended: card.userSuspended, sessionBuried: card.sessionBuried, appState: card.state, operationalStatus: cardOperationalStatus(card),
+          userSuspended: card.userSuspended, importedBuried: Boolean(card.importedBuried), sessionBuried: card.sessionBuried, appState: card.state, operationalStatus: cardOperationalStatus(card),
         }, null, 2))
       }
     }

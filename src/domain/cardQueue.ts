@@ -1,5 +1,6 @@
 import type { CardRecord, NoteRecord } from '../collection/types'
 import { isCardActionable } from '../collection/cardState'
+import { importedDayDueNumber, importedNewPosition } from '../collection/ankiScheduling'
 
 export interface QueueSelection {
   card: CardRecord | null
@@ -8,6 +9,18 @@ export interface QueueSelection {
 
 function actionable(card: CardRecord, now: Date): boolean {
   return isCardActionable(card, now)
+}
+
+function compareDue(left: CardRecord, right: CardRecord): number {
+  const time = left.dueSort - right.dueSort
+  if (time) return time
+  const leftDay = importedDayDueNumber(left)
+  const rightDay = importedDayDueNumber(right)
+  if (leftDay !== undefined && rightDay !== undefined && leftDay !== rightDay) return leftDay - rightDay
+  const leftPosition = importedNewPosition(left)
+  const rightPosition = importedNewPosition(right)
+  if (leftPosition !== undefined && rightPosition !== undefined && leftPosition !== rightPosition) return leftPosition - rightPosition
+  return left.id.localeCompare(right.id)
 }
 
 export function dueCardCount(cards: CardRecord[], now: Date): number {
@@ -25,7 +38,7 @@ export function selectNextCard(input: {
   const excluded = input.excludedCardIds ?? new Set<string>()
   const due = input.cards
     .filter((card) => actionable(card, input.now) && !excluded.has(card.id))
-    .sort((left, right) => left.dueSort - right.dueSort || left.id.localeCompare(right.id))
+    .sort(compareDue)
   if (!due.length) return { card: null, pendingTargetCardId: null }
   if (input.pendingTargetCardId) {
     const pending = due.find((card) => card.id === input.pendingTargetCardId)
