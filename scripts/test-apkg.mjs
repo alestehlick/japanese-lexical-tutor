@@ -19,7 +19,7 @@ if (!existsSync(absolute)) {
 
 const result = spawnSync(
   process.execPath,
-  [resolve('node_modules/vitest/vitest.mjs'), 'run', 'src/test/collection-foundation.test.ts'],
-  { stdio: 'inherit', env: { ...process.env, JLT_CANONICAL_APKG: absolute } },
+  [resolve('node_modules/vitest/vitest.mjs'), 'run', '--disableConsoleIntercept', 'src/test/collection-foundation.test.ts'],
+  { stdio: 'inherit', env: { ...process.env, JLT_CANONICAL_APKG: absolute, JLT_MIGRATION_AUDIT: '1' } },
 )
 process.exit(result.status ?? 1)

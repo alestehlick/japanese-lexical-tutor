@@ -8,7 +8,7 @@ The durable model is generic:
 Deck
 Note Type → ordered Fields + ordered Card Templates + shared CSS
 Note      → arbitrary field values + tags + source identity
-Card      → Note + Template + Deck + independent scheduler/availability state
+Card      → Note + Template + Deck + independent scheduler state + orthogonal operational overlays
 ```
 
 `StableID` and the Japanese learning roles are optional semantic annotations. They activate Vocabulary Japanese behaviors without becoming requirements for arbitrary note types.
@@ -25,13 +25,13 @@ Commit starts by downloading a full safety backup, then clears and writes all co
 
 Raw front/back HTML and shared CSS remain editable strings. Rendering supports ordinary fields, conditional/inverse blocks, `FrontSide`, special fields, `text:`, basic `type:`, and basic cloze substitution. Unsupported filters are visible rather than silently rewritten.
 
-Each rendered card uses an iframe with `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` and no `allow-same-origin`. Its CSP blocks network connections and frames; media is resolved to Blob URLs. Imported JavaScript can manipulate its document but cannot read parent DOM or IndexedDB.
+Each rendered card uses an iframe with `sandbox="allow-scripts"` and no `allow-same-origin` or popup escape rights. Its CSP blocks network connections and frames; media is resolved to Blob URLs. Imported JavaScript can manipulate its document but cannot read parent DOM, parent IndexedDB, application state, or arbitrary network APIs. HTTPS link clicks are sent through the narrow bridge and validated/opened by the parent.
 
 The injected bridge accepts only token-scoped template-ready, typed-answer, hint, audio, and error events. Grading, scheduler state, navigation, and IndexedDB remain app-owned.
 
 ## Queue and scheduler
 
-Cards are ordered by due time. There is no arbitrary Print/Listening/Production rotation. Immediate siblings are avoided when another due note exists. A manually activated Listening card receives an explicit +15-minute target and is promoted once due; one unrelated card can interpose to avoid an immediate sibling. Suspended, session-buried, and missing-media cards are non-actionable.
+Cards are ordered by due time. There is no arbitrary Print/Listening/Production rotation. Immediate siblings are avoided when another due note exists. A dormant Listening card can receive an explicit +15-minute target and is promoted once due; one unrelated card can interpose to avoid an immediate sibling. An already-active or mature Listening card is a no-op, and a user-suspended sibling is never silently activated. User suspension, session burial, pedagogical dormancy, and missing prompt media are independent non-actionable overlays.
 
 FSRS remains the scheduling kernel. Production fuzz is enabled; deterministic tests inject `enableFuzz: false`. Imported due/memory state remains untouched before the first web grade. That grade transitions the card to native serialized `ts-fsrs` state using imported retention/weights when available.
 

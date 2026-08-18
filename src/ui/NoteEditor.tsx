@@ -3,8 +3,8 @@ import type { CollectionSnapshot, NoteRecord } from '../collection/types'
 import { deleteNote, getCollectionSnapshot, saveCard, saveNote } from '../persistence/collectionDb'
 
 function emptyNote(snapshot: CollectionSnapshot): NoteRecord {
-  const noteType = snapshot.noteTypes[0]
-  if (!noteType) throw new Error('Create a note type before adding a note.')
+  const noteType = snapshot.noteTypes.find((value) => !value.archivedAt)
+  if (!noteType || noteType.archivedAt) throw new Error('Create an active note type before adding a note.')
   return {
     id: `note:user:${crypto.randomUUID()}`,
     noteTypeId: noteType.id,
@@ -68,7 +68,7 @@ export default function NoteEditor(props: {
   }
 
   async function remove() {
-    if (!existing || !window.confirm('Delete this note and all cards generated from it? Review history remains auditable in backups only.')) return
+    if (!existing || !window.confirm('Remove this note and its cards from active study? Existing scheduling and review history will remain preserved as archived history.')) return
     await deleteNote(note.id)
     await props.onSaved()
     props.onClose?.()
@@ -84,9 +84,10 @@ export default function NoteEditor(props: {
 
   return (
     <section className="management-panel note-editor">
+      {props.snapshot.settings.installationMode === 'test' && <p className="management-status">Authoring edits are permanent collection changes. Only reviewer scheduling is disposable in Test mode.</p>}
       <div className="panel-title-row"><h2>{title}</h2><button type="button" onClick={() => setSourceMode((value) => !value)}>{sourceMode ? 'Ordinary fields' : 'HTML / source'}</button></div>
       <div className="form-grid two-column">
-        <label><span>Note type</span><select value={note.noteTypeId} onChange={(event) => changeNoteType(event.target.value)}>{props.snapshot.noteTypes.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label>
+        <label><span>Note type</span><select value={note.noteTypeId} onChange={(event) => changeNoteType(event.target.value)}>{props.snapshot.noteTypes.filter((value) => !value.archivedAt).map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label>
         <label><span>Deck</span><select value={deckId} onChange={(event) => setDeckId(event.target.value)}>{props.snapshot.decks.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label>
       </div>
       <div className="field-editor-list">

@@ -70,13 +70,13 @@ describe('collection authoring and intervention persistence', () => {
     snapshot = await getCollectionSnapshot({ includeMedia: true, testOverlay: false })
     expect(snapshot.notes[0]?.fields[0]).toContain('食べます')
     expect(snapshot.notes[0]?.fields[1]).toBe('KF00002')
-    expect(snapshot.cards).toHaveLength(1)
+    expect(snapshot.cards.filter((card) => !card.archivedAt)).toHaveLength(1)
 
-    const card = snapshot.cards[0]!
-    await saveCard({ ...card, availability: 'suspended' })
-    expect((await getCollectionSnapshot({ testOverlay: false })).cards[0]?.availability).toBe('suspended')
-    await saveCard({ ...card, availability: 'active' })
-    expect((await getCollectionSnapshot({ testOverlay: false })).cards[0]?.availability).toBe('active')
+    const card = snapshot.cards.find((value) => !value.archivedAt)!
+    await saveCard({ ...card, userSuspended: true })
+    expect((await getCollectionSnapshot({ testOverlay: false })).cards[0]?.userSuspended).toBe(true)
+    await saveCard({ ...card, userSuspended: false })
+    expect((await getCollectionSnapshot({ testOverlay: false })).cards[0]?.userSuspended).toBe(false)
   })
 
   it('schedules adaptive listening at +15 minutes, blocks for missing audio, and unblocks on upload without touching siblings', async () => {
@@ -88,16 +88,16 @@ describe('collection authoring and intervention persistence', () => {
     const now = new Date('2026-08-18T12:00:00Z')
     const first = await activateListening('note-user', now, 'live')
     const second = await activateListening('note-user', new Date(now.getTime() + 1_000), 'live')
-    expect(first.status).toBe('activated')
+    expect(first.status).toBe('waiting_for_audio')
     expect(second.status).toBe('already_active')
     expect(Date.parse(first.card.dueAt) - now.getTime()).toBe(DYNAMIC_LISTENING_DELAY_MS)
-    expect(first.card.availability).toBe('blocked_missing_media')
+    expect(first.card.missingPromptMedia).toEqual(['kf00002_listening.mp3'])
 
     const snapshot = await getCollectionSnapshot({ includeMedia: true, testOverlay: false })
     const report = await matchMediaFiles({ files: [{ filename: 'KF00002_LISTENING.mp3', bytes: new TextEncoder().encode('audio') }], notes: snapshot.notes, noteTypes: snapshot.noteTypes, cards: snapshot.cards, namingRules: snapshot.settings.mediaNamingRules, now })
     await saveMediaAssets(report.assets)
     const after = await getCollectionSnapshot({ includeMedia: true, testOverlay: false })
-    expect(after.cards.find((card) => card.learningRole === 'listening_to_lexeme')?.availability).toBe('active')
+    expect(after.cards.find((card) => card.learningRole === 'listening_to_lexeme')?.missingPromptMedia).toEqual([])
     expect(after.cards.find((card) => card.learningRole === 'print_to_sound')?.fsrsState).toEqual(printBefore.fsrsState)
   })
 

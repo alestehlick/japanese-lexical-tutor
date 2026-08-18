@@ -1,5 +1,6 @@
 import { normalizeFilename, sha256 } from '../collection/ids'
 import type { CollectionSnapshot } from '../collection/types'
+import { renderAnkiTemplate } from '../collection/template'
 
 export interface CollectionValidationResult {
   errors: string[]
@@ -63,17 +64,32 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
     }
     const ordinals = noteType.fields.map((field) => field.ordinal).sort((a, b) => a - b)
     if (ordinals.some((ordinal, index) => ordinal !== index)) errors.push(`Note type ${noteType.name} has invalid field ordering.`)
-    const templateOrdinals = noteType.templates.map((template) => template.ordinal).sort((a, b) => a - b)
+    const names = noteType.fields.map((field) => field.name.trim())
+    if (names.some((name) => !name)) errors.push(`Note type ${noteType.name} has an empty field name.`)
+    for (const name of duplicates(names.map((value) => value.toLocaleLowerCase()))) errors.push(`Note type ${noteType.name} has duplicate field name ${name}.`)
+    const sortFields = noteType.fields.filter((field) => field.isSortField)
+    if (sortFields.length !== 1 || sortFields[0]?.ordinal !== noteType.sortFieldOrdinal) errors.push(`Note type ${noteType.name} has incoherent sort-field identity.`)
+    const templateOrdinals = noteType.templates.filter((template) => !template.archivedAt).map((template) => template.ordinal).sort((a, b) => a - b)
     if (templateOrdinals.some((ordinal, index) => ordinal !== index)) errors.push(`Note type ${noteType.name} has invalid template ordering.`)
     const stableField = noteType.fields.find((field) => field.name === 'StableID' && field.unique)
     if (stableField) {
-      const stableIds = snapshot.notes.filter((note) => note.noteTypeId === noteType.id).map((note) => note.fields[stableField.ordinal]?.trim()).filter(Boolean) as string[]
+      const participating = snapshot.notes.filter((note) => !note.archivedAt && note.noteTypeId === noteType.id)
+      const semantic = noteType.templates.some((template) => !template.archivedAt && template.learningRole !== 'generic')
+      if (semantic) for (const note of participating) if (!note.fields[stableField.ordinal]?.trim()) errors.push(`Vocabulary note ${note.id} requires a non-empty StableID for semantic-role mapping.`)
+      const stableIds = participating.map((note) => note.fields[stableField.ordinal]?.trim()).filter(Boolean) as string[]
       for (const id of duplicates(stableIds)) errors.push(`Duplicate declared-unique StableID ${id} in ${noteType.name}.`)
+    }
+    const sample = snapshot.notes.find((note) => note.noteTypeId === noteType.id)
+    if (sample) for (const template of noteType.templates.filter((value) => !value.archivedAt)) {
+      for (const side of ['front', 'back'] as const) {
+        const rendered = renderAnkiTemplate({ note: sample, noteType, template, side })
+        for (const feature of rendered.unsupported.filter((value) => value.startsWith('unknown-field:'))) warnings.push(`${noteType.name} / ${template.name} ${side} references removed or renamed field ${feature.slice(14)}.`)
+      }
     }
   }
   for (const card of snapshot.cards) {
-    if (!card.id || !card.noteId || !card.deckId || !card.templateId || !Array.isArray(card.requiredMedia)) {
-      errors.push('A card has invalid identity, references, or required-media data.')
+    if (!card.id || !card.noteId || !card.deckId || !card.templateId || !Array.isArray(card.promptRequiredMedia) || !Array.isArray(card.missingPromptMedia) || !Array.isArray(card.supplementaryMedia)) {
+      errors.push('A card has invalid identity, references, or media-requirement data.')
       continue
     }
     if (!noteIds.has(card.noteId)) errors.push(`Card ${card.id} references missing note ${card.noteId}.`)
@@ -82,10 +98,12 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
     if (!validIso(card.dueAt) || !Number.isFinite(card.dueSort)) errors.push(`Card ${card.id} has invalid due state.`)
     if (card.fsrsState) {
       const state = card.fsrsState
-      if (!validIso(state.due) || !Number.isFinite(state.stability) || !Number.isFinite(state.difficulty) || !Number.isInteger(state.reps) || !Number.isInteger(state.lapses)) {
+      if (!validIso(state.due) || state.due !== card.dueAt || !Number.isFinite(state.stability) || state.stability < 0 || !Number.isFinite(state.difficulty) || state.difficulty < 0 || state.difficulty > 10 || !Number.isInteger(state.reps) || state.reps < 0 || !Number.isInteger(state.lapses) || state.lapses < 0 || !Number.isFinite(state.scheduled_days) || state.scheduled_days < 0 || (state.last_review && !validIso(state.last_review))) {
         errors.push(`Card ${card.id} has an invalid FSRS state.`)
       }
     }
+    const imported = card.importedScheduling
+    if (imported && (!Number.isInteger(imported.repetitions) || imported.repetitions < 0 || !Number.isInteger(imported.lapses) || imported.lapses < 0 || !Number.isFinite(imported.intervalDays) || imported.intervalDays < 0)) errors.push(`Card ${card.id} has invalid imported scheduler counters.`)
   }
   for (const review of snapshot.reviewEvents) {
     if (!cardIds.has(review.cardId)) errors.push(`Review ${review.eventId} references missing card ${review.cardId}.`)
@@ -125,11 +143,14 @@ export async function validateCollectionSnapshot(snapshot: CollectionSnapshot): 
     }
   }
   const availableMedia = new Set(normalizedNames)
+  let missingSupplementaryCards = 0
   for (const card of snapshot.cards) {
-    const missing = card.requiredMedia.filter((filename) => !availableMedia.has(normalizeFilename(filename)))
-    if (missing.length && card.availability !== 'blocked_missing_media') errors.push(`Card ${card.id} requires missing media but is not blocked.`)
-    if (!missing.length && card.availability === 'blocked_missing_media') warnings.push(`Card ${card.id} is blocked although all declared media are present.`)
+    const missing = card.promptRequiredMedia.filter((filename) => !availableMedia.has(normalizeFilename(filename)))
+    if (JSON.stringify([...missing].sort()) !== JSON.stringify([...card.missingPromptMedia].sort())) errors.push(`Card ${card.id} has stale prompt-media blocking state.`)
+    const missingSupplementary = card.supplementaryMedia.filter((filename) => !availableMedia.has(normalizeFilename(filename)))
+    if (missingSupplementary.length) missingSupplementaryCards += 1
   }
+  if (missingSupplementaryCards) warnings.push(`${missingSupplementaryCards} card(s) are missing supplementary answer media; they remain actionable when their prompts are otherwise available.`)
   if (!['unmigrated', 'test', 'live'].includes(snapshot.settings.installationMode)) errors.push('Installation mode is invalid.')
   if (snapshot.settings.installationMode === 'live' && snapshot.metadata.sourcePackage?.schedulingFidelity !== 'exact') errors.push('Live mode requires an exact validated scheduling migration.')
   if (snapshot.settings.installationMode !== 'test' && snapshot.reviewEvents.some((event) => event.source === 'web_test')) errors.push('Disposable test review events are present outside Test mode.')

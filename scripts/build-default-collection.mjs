@@ -48,20 +48,23 @@ const notes = lexemes.map((lexeme) => ({
   flags: 0,
   source: 'default',
 }))
-const availableSet = new Set(available.map((name) => name.toLowerCase()))
 const due = '2026-08-12T00:00:00.000Z'
 const cards = []
 for (const lexeme of lexemes) {
   const noteId = `note:default:${lexeme.StableID}`
   const definitions = [
-    ['MakeReading', templates[0], lexeme.WordAudioFilename ? [lexeme.WordAudioFilename] : []],
-    ['MakeListening', templates[1], lexeme.ListeningAudioFilename ? [lexeme.ListeningAudioFilename] : lexeme.WordAudioFilename ? [lexeme.WordAudioFilename] : []],
-    ['MakeProduction', templates[2], lexeme.WordAudioFilename ? [lexeme.WordAudioFilename] : []],
+    ['MakeReading', templates[0]],
+    ['MakeListening', templates[1]],
+    ['MakeProduction', templates[2]],
   ]
-  for (const [flag, cardTemplate, requiredMedia] of definitions) {
+  for (const [flag, cardTemplate] of definitions) {
     if (lexeme[flag] !== '1') continue
     const id = `card:default:${lexeme.StableID}:${cardTemplate.ordinal}`
-    const missing = requiredMedia.some((filename) => !availableSet.has(filename.toLowerCase()))
+    const promptRequiredMedia = cardTemplate.learningRole === 'listening_to_lexeme' && lexeme.ListeningAudioFilename ? [lexeme.ListeningAudioFilename] : []
+    const missingPromptMedia = promptRequiredMedia.filter((filename) => !available.some((candidate) => candidate.toLowerCase() === filename.toLowerCase()))
+    const supplementaryMedia = cardTemplate.learningRole === 'listening_to_lexeme'
+      ? (lexeme.WordAudioFilename && lexeme.WordAudioFilename !== lexeme.ListeningAudioFilename ? [lexeme.WordAudioFilename] : [])
+      : (lexeme.WordAudioFilename ? [lexeme.WordAudioFilename] : [])
     cards.push({
       id,
       noteId,
@@ -70,12 +73,16 @@ for (const lexeme of lexemes) {
       templateOrdinal: cardTemplate.ordinal,
       learningRole: cardTemplate.learningRole,
       state: 'new',
-      availability: missing ? 'blocked_missing_media' : 'active',
+      userSuspended: false,
+      sessionBuried: false,
+      dormantByPedagogy: cardTemplate.learningRole === 'listening_to_lexeme' && lexeme.ListeningDecision === 'adaptive',
       dueAt: due,
       dueSort: Date.parse(due),
       flags: 0,
       fsrsState: { due, stability: 0, difficulty: 0, elapsed_days: 0, scheduled_days: 0, learning_steps: 0, reps: 0, lapses: 0, state: 0 },
-      requiredMedia,
+      promptRequiredMedia,
+      missingPromptMedia,
+      supplementaryMedia,
       generationFingerprint: `${noteId}::${cardTemplate.id}`,
       source: 'default',
     })

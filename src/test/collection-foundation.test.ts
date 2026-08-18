@@ -9,6 +9,7 @@ import { applyMediaAvailability, matchMediaFiles } from '../collection/media'
 import { buildSandboxDocument, renderAnkiTemplate } from '../collection/template'
 import type { CardRecord, DeckRecord, NoteRecord, NoteTypeRecord } from '../collection/types'
 import { selectNextCard } from '../domain/cardQueue'
+import { isCardActionable, cardOperationalStatus } from '../collection/cardState'
 import { decodeAnkiPackage } from '../import/ankiPackage'
 import { createFullBackup, parseFullBackup } from '../persistence/fullBackup'
 
@@ -58,7 +59,7 @@ function packedFloats(field: number, values: number[]): Uint8Array {
   return pBytes(field, bytes)
 }
 
-async function legacyPackage(): Promise<Uint8Array> {
+async function legacyPackage(options: { templateOrdinal?: number; deckId?: number } = {}): Promise<Uint8Array> {
   const SQL = await initSqlJs()
   const db = new SQL.Database()
   const model = { 10: { id: 10, name: 'Basic audio', type: 0, sortf: 0, css: '.card{}', flds: [{ name: 'Front', ord: 0 }, { name: 'Audio', ord: 1 }], tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}} [sound:{{Audio}}]', afmt: '{{FrontSide}}' }] } }
@@ -68,9 +69,32 @@ async function legacyPackage(): Promise<Uint8Array> {
   db.run('create table revlog (id integer, cid integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer)')
   db.run('insert into col values (?, ?, ?, ?)', [1_700_000_000, JSON.stringify(model), JSON.stringify({ 1: { id: 1, name: 'Default', desc: '<b>Deck</b>', mod: 1, usn: 0 } }), '{}'])
   db.run('insert into notes values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [100, 'guid', 10, 1, 0, ' tag ', `日本語\x1fclip.mp3`, '日本語', 1, 0, ''])
-  db.run('insert into cards values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [200, 100, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ''])
+  db.run('insert into cards values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [200, 100, options.deckId ?? 1, options.templateOrdinal ?? 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ''])
   const media = encoder.encode('audio')
   return zipSync({ 'collection.anki2': db.export(), media: encoder.encode(JSON.stringify({ 0: 'clip.mp3' })), 0: media })
+}
+
+async function legacyDueStatePackage(): Promise<Uint8Array> {
+  const SQL = await initSqlJs(); const db = new SQL.Database()
+  const model = { 10: { id: 10, name: 'Due state', type: 0, sortf: 0, css: '.card{}', flds: [{ name: 'Front', ord: 0 }], tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{FrontSide}}' }] } }
+  db.run('create table col (crt integer, models text, decks text, dconf text)')
+  db.run('create table notes (id integer, guid text, mid integer, mod integer, usn integer, tags text, flds text, sfld text, csum integer, flags integer, data text)')
+  db.run('create table cards (id integer, nid integer, did integer, ord integer, mod integer, usn integer, type integer, queue integer, due integer, ivl integer, factor integer, reps integer, lapses integer, left integer, odue integer, odid integer, flags integer, data text)')
+  db.run('create table revlog (id integer, cid integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer)')
+  db.run('insert into col values (?, ?, ?, ?)', [1_700_000_000, JSON.stringify(model), JSON.stringify({ 1: { id: 1, name: 'Default', desc: '', mod: 1, usn: 0 } }), '{}'])
+  const definitions = [
+    { id: 201, type: 2, queue: -1, due: 10, ivl: 8, reps: 4, lapses: 1 },
+    { id: 202, type: 2, queue: -2, due: 20, ivl: 12, reps: 5, lapses: 2 },
+    { id: 203, type: 0, queue: -1, due: 42, ivl: 0, reps: 0, lapses: 0 },
+    { id: 204, type: 1, queue: -1, due: 1_800_000_000, ivl: 0, reps: 1, lapses: 0 },
+    { id: 205, type: 3, queue: -3, due: 1_800_000_100, ivl: 5, reps: 6, lapses: 2 },
+  ]
+  for (const [index, value] of definitions.entries()) {
+    const nid = 100 + index
+    db.run('insert into notes values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [nid, `guid-${nid}`, 10, 1, 0, '', `front-${nid}`, `front-${nid}`, 1, 0, ''])
+    db.run('insert into cards values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [value.id, nid, 1, 0, 1, 0, value.type, value.queue, value.due, value.ivl, 2500, value.reps, value.lapses, 0, 0, 0, 0, ''])
+  }
+  return zipSync({ 'collection.anki2': db.export() })
 }
 
 async function modernPackage(): Promise<Uint8Array> {
@@ -161,16 +185,17 @@ describe('generic collection foundation', () => {
     expect(sandbox).toContain('jlt-template-v1')
   })
 
-  it('matches audio deterministically and blocks/unblocks only the dependent card', async () => {
+  it('matches audio deterministically without blocking Print → Sound for answer-only audio', async () => {
     const { noteType, note, deck } = baseCollection()
     const card = reconcileGeneratedCards({ notes: [note], noteTypes: [noteType], decks: [deck], existingCards: [], defaultDeckId: deck.id, now: new Date(0) })[0]!
     const report = await matchMediaFiles({ files: [{ filename: 'kf00003_WORD.mp3', bytes: encoder.encode('audio') }], notes: [note], noteTypes: [noteType], cards: [card], now: new Date(0) })
     expect(report.exact).toBe(1)
     expect(report.assets[0]?.bindings[0]?.noteId).toBe(note.id)
     const blocked = applyMediaAvailability({ cards: [card], notes: [note], noteTypes: [noteType], assets: [] })[0]!
-    expect(blocked.availability).toBe('blocked_missing_media')
+    expect(blocked.missingPromptMedia).toEqual([])
+    expect(blocked.supplementaryMedia).toEqual(['KF00003_word.mp3'])
     const active = applyMediaAvailability({ cards: [blocked], notes: [note], noteTypes: [noteType], assets: report.assets })[0]!
-    expect(active.availability).toBe('active')
+    expect(active.missingPromptMedia).toEqual([])
   })
 
   it('honors StableID/listening rules without ambiguous assignment and retains unmatched files', async () => {
@@ -217,11 +242,11 @@ describe('generic collection foundation', () => {
     const now = new Date('2026-08-18T12:15:00Z')
     const ordinary = Array.from({ length: 400 }, (_, index) => ({
       id: `old-${index}`, noteId: `note-${index}`, deckId: 'deck', templateId: 'tpl', templateOrdinal: 0,
-      learningRole: 'print_to_sound' as const, state: 'review' as const, availability: 'active' as const,
-      dueAt: '2020-01-01T00:00:00.000Z', dueSort: index, flags: 0, requiredMedia: [], generationFingerprint: `old-${index}`, source: 'user' as const,
+      learningRole: 'print_to_sound' as const, state: 'review' as const, userSuspended: false, sessionBuried: false, dormantByPedagogy: false,
+      dueAt: '2020-01-01T00:00:00.000Z', dueSort: index, flags: 0, promptRequiredMedia: [], missingPromptMedia: [], supplementaryMedia: [], generationFingerprint: `old-${index}`, source: 'user' as const,
     }))
     const target: CardRecord = { ...ordinary[0]!, id: 'target', noteId: note.id, targetedInterventionDueAt: now.toISOString(), dueSort: now.getTime() }
-    const blocked: CardRecord = { ...ordinary[0]!, id: 'blocked', availability: 'blocked_missing_media', dueSort: -1 }
+    const blocked: CardRecord = { ...ordinary[0]!, id: 'blocked', promptRequiredMedia: ['missing.mp3'], missingPromptMedia: ['missing.mp3'], dueSort: -1 }
     const selected = selectNextCard({ cards: [blocked, ...ordinary, target], notes: [note], now })
     expect(selected.card?.id).toBe('target')
   })
@@ -232,7 +257,7 @@ describe('generic collection foundation', () => {
     const mediaReport = await matchMediaFiles({ files: [{ filename: 'KF00003_word.mp3', bytes: encoder.encode('audio-bytes') }], notes: [note], noteTypes: [noteType], cards: [card!], now: new Date(0) })
     const cards = applyMediaAvailability({ cards: [card!], notes: [note], noteTypes: [noteType], assets: mediaReport.assets })
     const snapshot = {
-      metadata: { id: 'collection' as const, schemaVersion: 2, collectionId: 'collection', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() },
+      metadata: { id: 'collection' as const, schemaVersion: 3, collectionId: 'collection', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() },
       settings: { id: 'settings' as const, requestedRetention: 0.9, typingEnabled: true, productionFuzzEnabled: true, mediaNamingRules: ['{stableId}_word.{ext}'], installationMode: 'unmigrated' as const, installationReason: 'test', updatedAt: new Date(0).toISOString() },
       decks: [deck], noteTypes: [noteType], notes: [note], cards, reviewEvents: [], activations: [],
       migrations: [{ id: 'm1', appliedAt: new Date(0).toISOString(), fromVersion: 1, toVersion: 2, note: 'Preserved.' }],
@@ -252,12 +277,13 @@ describe('Anki package compatibility', () => {
     expect(result.report.packageVersion).toBe('legacy-2')
     expect(result.report.canCommit).toBe(true)
     expect(result.report.canEnterLive).toBe(false)
+    expect(result.report.schedulingFidelity).toBe('absent')
     expect(result.snapshot.notes[0]?.ankiGuid).toBe('guid')
     expect(result.snapshot.notes[0]?.ankiId).toBe('100')
     expect(result.snapshot.cards[0]?.ankiId).toBe('200')
     expect(result.snapshot.noteTypes[0]?.templates[0]?.ordinal).toBe(0)
     expect(result.snapshot.noteTypes[0]?.css).toBe('.card{}')
-    expect(result.snapshot.cards[0]?.availability).toBe('active')
+    expect(result.snapshot.cards[0]?.userSuspended).toBe(false)
     expect(result.snapshot.media[0]?.bindings[0]?.matchedBy).toBe('exact_field')
   })
 
@@ -267,7 +293,7 @@ describe('Anki package compatibility', () => {
     expect(result.report.schedulingFidelity).toBe('exact')
     expect(result.report.canEnterLive).toBe(true)
     expect(result.snapshot.decks[0]?.importedConfig?.fsrsParameters).toHaveLength(21)
-    expect(result.snapshot.cards[0]?.availability).toBe('suspended')
+    expect(result.snapshot.cards[0]?.userSuspended).toBe(true)
     expect(result.snapshot.cards[0]?.flags).toBe(3)
     expect(result.snapshot.cards[0]?.importedScheduling?.repetitions).toBe(3)
     expect(result.snapshot.cards[0]?.importedScheduling?.lapses).toBe(1)
@@ -276,6 +302,30 @@ describe('Anki package compatibility', () => {
     expect(result.snapshot.reviewEvents).toHaveLength(2)
     expect(result.snapshot.reviewEvents.map((event) => event.source === 'anki_import' ? event.rawAnkiReviewId : '')).toEqual(['1700000000000', '1700000100000'])
     expect(new Uint8Array(await result.snapshot.media[0]!.blob.arrayBuffer())).toEqual(encoder.encode('audio'))
+  })
+
+  it('preserves suspended/buried review due state, new ordering, and learning timestamps', async () => {
+    const now = new Date('2026-08-18T00:00:00Z')
+    const result = await decodeAnkiPackage({ name: 'due-states.apkg', bytes: await legacyDueStatePackage() }, now)
+    const byId = new Map(result.snapshot.cards.map((card) => [card.ankiId, card]))
+    const suspendedReview = byId.get('201')!; const buriedReview = byId.get('202')!; const suspendedNew = byId.get('203')!; const learning = byId.get('204')!; const relearning = byId.get('205')!
+    expect(suspendedReview.userSuspended).toBe(true)
+    expect(suspendedReview.importedScheduling?.due).toBe(10)
+    expect(suspendedReview.dueAt).toBe(new Date((1_700_000_000 + 10 * 86_400) * 1000).toISOString())
+    expect({ ...suspendedReview, userSuspended: false }.dueAt).toBe(suspendedReview.dueAt)
+    expect(buriedReview.sessionBuried).toBe(true)
+    expect(buriedReview.dueAt).toBe(new Date((1_700_000_000 + 20 * 86_400) * 1000).toISOString())
+    expect({ ...buriedReview, sessionBuried: false }.dueAt).toBe(buriedReview.dueAt)
+    expect(suspendedNew.state).toBe('new')
+    expect(suspendedNew.importedScheduling?.due).toBe(42)
+    expect(suspendedNew.dueAt).toBe(new Date(now.getTime() + 42).toISOString())
+    expect(learning.dueAt).toBe(new Date(1_800_000_000 * 1000).toISOString())
+    expect(relearning.dueAt).toBe(new Date(1_800_000_100 * 1000).toISOString())
+  })
+
+  it('rejects missing template ordinals and deck references instead of falling back', async () => {
+    await expect(decodeAnkiPackage({ name: 'bad-template.apkg', bytes: await legacyPackage({ templateOrdinal: 9 }) })).rejects.toThrow(/missing template ordinal 9/)
+    await expect(decodeAnkiPackage({ name: 'bad-deck.apkg', bytes: await legacyPackage({ deckId: 99 }) })).rejects.toThrow(/missing deck 99/)
   })
 })
 
@@ -295,5 +345,40 @@ describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
     expect(result.snapshot.media).toHaveLength(153)
     expect(result.report.canCommit).toBe(true)
     expect(result.report.canEnterLive).toBe(false)
+    expect(result.report.schedulingFidelity).toBe('absent')
+    expect(result.snapshot.cards.filter((card) => card.learningRole === 'print_to_sound' && card.missingPromptMedia.length)).toHaveLength(0)
+    expect(result.snapshot.cards.filter((card) => card.learningRole === 'listening_to_lexeme' && card.missingPromptMedia.length)).toHaveLength(161)
+    expect(result.snapshot.cards.filter((card) => card.learningRole === 'anchored_production' && card.missingPromptMedia.length)).toHaveLength(0)
+    if (process.env.JLT_MIGRATION_AUDIT === '1') {
+      const now = new Date()
+      const roleAudit = Object.fromEntries(['generic', 'print_to_sound', 'listening_to_lexeme', 'anchored_production'].map((role) => [role, {
+        total: result.snapshot.cards.filter((card) => card.learningRole === role).length,
+        actionable: result.snapshot.cards.filter((card) => card.learningRole === role && isCardActionable(card, now)).length,
+        blockedPromptMedia: result.snapshot.cards.filter((card) => card.learningRole === role && card.missingPromptMedia.length > 0).length,
+      }]))
+      console.log('JLT APKG migration audit')
+      console.log(JSON.stringify({
+        packageVersion: result.report.packageVersion,
+        notes: result.report.notes, cards: result.report.cards, reviewLogEntries: result.report.reviewLogEntries, mediaFiles: result.report.mediaFiles,
+        suspendedCards: result.report.suspendedCards, buriedCards: result.report.buriedCards, schedulingFidelity: result.report.schedulingFidelity,
+        exactMatureCards: result.report.exactMatureCards, inexactMatureCards: result.report.inexactCards,
+        missingMemoryStateCards: result.report.missingMemoryStateCards, invalidParameterCards: result.report.invalidParameterCards,
+        learningCards: result.report.learningCards, relearningCards: result.report.relearningCards, dueStateSummary: result.report.dueStateSummary, roleAudit,
+      }, null, 2))
+      const requested = (process.env.JLT_AUDIT_CARD_IDS ?? '').split(',').filter(Boolean)
+      for (const ankiId of requested) {
+        const card = result.snapshot.cards.find((candidate) => candidate.ankiId === ankiId)
+        if (!card) { console.log(JSON.stringify({ ankiCardId: ankiId, error: 'not found' })); continue }
+        const deck = result.snapshot.decks.find((candidate) => candidate.id === card.deckId)
+        console.log(JSON.stringify({
+          ankiCardId: ankiId, type: card.importedScheduling?.cardType, queue: card.importedScheduling?.queue,
+          rawDue: card.importedScheduling?.due, interpretedDue: card.dueAt, interval: card.importedScheduling?.intervalDays,
+          reps: card.importedScheduling?.repetitions, lapses: card.importedScheduling?.lapses, memoryState: card.importedScheduling?.memoryState ?? null,
+          desiredRetention: card.importedScheduling?.desiredRetention ?? deck?.importedConfig?.desiredRetention ?? null,
+          deckFsrsParameters: deck?.importedConfig?.fsrsParameters ? `${deck.importedConfig.fsrsParameters.length} finite=${deck.importedConfig.fsrsParameters.every(Number.isFinite)}` : 'missing',
+          userSuspended: card.userSuspended, sessionBuried: card.sessionBuried, appState: card.state, operationalStatus: cardOperationalStatus(card),
+        }, null, 2))
+      }
+    }
   }, 30_000)
 })

@@ -16,12 +16,12 @@
 | Conditional fields | ✓ |  |  | `{{#Field}}` and `{{^Field}}`, including nested passes |
 | HTML | ✓ |  |  | Raw source retained; rendered in sandbox |
 | CSS | ✓ |  |  | Shared note-type CSS retained and editable |
-| JavaScript | ✓ |  |  | Runs in opaque-origin iframe with narrow bridge; network/parent access blocked |
+| JavaScript | ✓ |  |  | Runs only inside an opaque-origin `allow-scripts` iframe; network/parent/application-state access is blocked |
 | Media | ✓ |  |  | APKG/user bytes in IndexedDB; Blob URLs at render time; hash/size validation |
 | Cloze |  | ✓ |  | Basic `{{cloze:Field}}`/`cN` display; full Anki cloze semantics are not reproduced |
 | Typed-answer constructs |  | ✓ |  | Basic `{{type:Field}}` input/result and bridge; full Anki comparison UI is not reproduced |
 | Field filters |  | ✓ |  | `text:` and `cloze:` supported; unknown filters are shown visibly |
-| Card suspension | ✓ |  |  | Imported and editable |
+| Card suspension | ✓ |  |  | User suspension is an overlay; underlying Anki due state is preserved |
 | Buried cards |  | ✓ |  | Imported as non-actionable/session-buried; filtered-deck behavior is not reproduced |
 | Flags | ✓ |  |  | Imported and editable |
 | Deck assignment | ✓ |  |  | Preserved and editable per card/note authoring flow |
@@ -29,7 +29,7 @@
 | FSRS state |  | ✓ |  | Direct memory state, retention, and compatible weights supported; unsupported/absent state cannot pass live gate |
 | Template preview | ✓ |  |  | Uses actual note fields, CSS, media, and the same sandbox renderer |
 | Browser front/back templates | ✓ |  |  | Preserved as authoring source; study uses normal front/back templates |
-| External links | ✓ |  |  | User gesture opens a new context; template cannot navigate the parent |
+| External links |  | ✓ |  | HTTPS clicks are parent-mediated and protocol-validated; device popup behavior still requires Safari confirmation |
 | LaTeX rendering |  |  | ✓ | Source remains text but no LaTeX rendering pipeline is bundled |
 | Anki add-ons |  |  | ✓ | Add-on APIs are outside scope |
 | AnkiWeb sync |  |  | ✓ | Local-only by design |

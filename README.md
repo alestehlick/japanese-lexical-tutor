@@ -11,10 +11,10 @@ The bundled release APKG contains no personal review history. The default instal
 - modern `collection.anki21b` APKG import (zstd collection, protobuf media map, compressed media members)
 - legacy `collection.anki21` and `collection.anki2` import
 - preservation of note/card IDs, GUIDs, raw fields/HTML, tags, templates, CSS, deck state, suspension, flags, due state, repetitions/lapses, FSRS memory data, and ordered review logs
-- local Note Type manager, note editor, Browse, template preview, suspend/bury/forget operations
+- local Note Type manager, note editor, Browse, template preview, suspend/bury/forget operations with schedule-preserving state overlays
 - sandboxed template JavaScript with a narrow postMessage bridge and no parent origin access
 - deterministic card generation with independent card schedules
-- IndexedDB media library, multi-file/ZIP audio import, automatic and manual matching, SHA-256 checks, and `blocked_missing_media`
+- IndexedDB media library, multi-file/ZIP audio import, automatic/manual matching, SHA-256 checks, and prompt-only media blocking; missing answer media is diagnostic
 - idempotent Listening activation at +15 minutes with explicit backlog priority
 - versioned full-collection ZIP backup/restore, including authoring data, schedules, history, migrations, and media bytes
 - installable GitHub Pages PWA with explicit audio failure/replay handling
@@ -53,6 +53,12 @@ pnpm test:apkg -- --file /path/to/deck.apkg
 
 The same command accepts the supplied source ZIP and discovers its nested APKG. The Vite production base is `/japanese-lexical-tutor/`; pushes to `main` deploy `dist/` through GitHub Pages Actions.
 
+Inspect selected source card IDs without logging note content:
+
+```text
+pnpm audit:apkg -- --file /path/to/deck.apkg --card-id 123 --card-id 456
+```
+
 ## Privacy
 
 Personal packages, notes, media, schedules, review history, and backups remain in the browser unless the learner explicitly downloads a backup. APKG parsing is local. No personal APKG or learner history is part of the repository or Pages build.
@@ -65,3 +71,4 @@ Personal packages, notes, media, schedules, review history, and backups remain i
 - [Anki migration and fidelity gates](docs/ANKI_MIGRATION.md)
 - [Evidence policy](docs/EVIDENCE_POLICY.md)
 - [Roadmap](docs/ROADMAP.md)
+- [iPad/PWA acceptance checklist](docs/IPAD_ACCEPTANCE.md)

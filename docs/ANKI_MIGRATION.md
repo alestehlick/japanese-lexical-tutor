@@ -14,7 +14,7 @@ The bundled Vocabulary Japanese v2.3 APKG has 500 notes, 918 cards, 153 media fi
 
 Every APKG receives counts for decks, note types, notes, cards, reviews, media, suspended/new/learning/review cards, role assignments, reconstructed state, and inexact cards, plus warnings/errors. Scheduling is classified as:
 
-- `exact`: ordered history exists; every non-new card has directly stored FSRS memory state, desired retention, and a compatible 17/19/21-element deck parameter vector;
+- `exact`: ordered history exists; every non-new card has finite/range-valid stability and difficulty, sensible last-review and due timestamps, non-negative counters/interval, accepted retention, compatible queue/type semantics, and a finite 17/19/21-element deck parameter vector;
 - `preserved_initial_state`: due/history data is preserved but exact continuation is not proven;
 - `approximate`: one or more mature cards lack representable memory state;
 - `absent`: no review history was included.
@@ -30,3 +30,5 @@ Before the first web grade, the imported queue, due time, interval, repetitions/
 Parsing and validation are local and non-mutating. Replacement begins with a downloadable full safety backup and then uses one IndexedDB transaction. Keep the original APKG and safety backup until due dates and representative mature cards have been compared with the live Anki profile.
 
 Packages using unsupported scheduler/config encodings may still be imported for authoring and Test mode, but they will not pass the live gate. See [Anki compatibility](ANKI_COMPATIBILITY.md) for the format boundary.
+
+Use `pnpm test:apkg -- --file /path/to/deck.apkg` for a content-free migration summary. Use `pnpm audit:apkg -- --file /path/to/deck.apkg --card-id 123` to compare selected cards' raw Anki type/queue/due with their interpreted due, interval, counters, memory state, retention/parameter status, overlays, and app state. These commands do not commit the package.

@@ -3,7 +3,7 @@ import { firstKana } from '../domain/hints'
 import { normalizeJapaneseInput } from '../domain/answer'
 import { cardSchedulerState, previewCardReview } from '../fsrs/cardScheduler'
 import { formatInterval } from '../fsrs/adapter'
-import { renderAnkiTemplate } from '../collection/template'
+import { renderAnkiTemplate, templateHasFirstKanaHint } from '../collection/template'
 import type {
   CardRecord,
   CollectionSettings,
@@ -50,6 +50,7 @@ export function CollectionReviewer(props: {
   onExit: () => void
   onGrade: (before: CardRecord, after: CardRecord, event: NativeReviewRecord) => Promise<void>
   onActivateListening: () => Promise<string>
+  listeningControl: 'activatable' | 'active' | 'suspended' | 'none'
 }) {
   const [revealed, setRevealed] = useState(false)
   const [presentedAt] = useState(() => new Date())
@@ -62,6 +63,7 @@ export function CollectionReviewer(props: {
   const [templateError, setTemplateError] = useState('')
   const [saving, setSaving] = useState(false)
   const [activationStatus, setActivationStatus] = useState('')
+  const [promptAudioPlayed, setPromptAudioPlayed] = useState(props.card.learningRole !== 'listening_to_lexeme')
   const template = props.noteType.templates.find((candidate) => candidate.id === props.card.templateId)!
   const frontHtml = useMemo(() => renderAnkiTemplate({ note: props.note, noteType: props.noteType, template, card: props.card, deck: props.deck, side: 'front' }).html, [props.card, props.deck, props.note, props.noteType, template])
   const requestedRetention = props.card.importedScheduling?.desiredRetention
@@ -77,7 +79,7 @@ export function CollectionReviewer(props: {
   function handleTemplateEvent(event: TemplateEvent) {
     if (event.type === 'typed-answer-changed') setTyped(String(event.detail.value ?? ''))
     if (event.type === 'hint-used') setHints((current) => [...current, { type: String(event.detail.hint ?? 'template_hint'), at: new Date().toISOString() }])
-    if (event.type === 'audio-played') setAudioFailure('')
+    if (event.type === 'audio-played') { setAudioFailure(''); setPromptAudioPlayed(true) }
     if (event.type === 'audio-error') setAudioFailure(String(event.detail.message ?? 'Audio playback was blocked.'))
     if (event.type === 'template-error') setTemplateError(String(event.detail.message ?? 'Template error'))
   }
@@ -95,7 +97,7 @@ export function CollectionReviewer(props: {
   }
 
   async function replayAudio() {
-    const required = new Set(props.card.requiredMedia.map((filename) => filename.toLowerCase()))
+    const required = new Set([...props.card.promptRequiredMedia, ...props.card.supplementaryMedia].map((filename) => filename.toLowerCase()))
     const asset = props.media.find((candidate) => required.has(candidate.filename.toLowerCase()))
     if (!asset) {
       setAudioFailure('The required audio file is not available in the local media library.')
@@ -109,6 +111,7 @@ export function CollectionReviewer(props: {
     element.setAttribute('playsinline', '')
     appAudio.current = { element, url }
     element.addEventListener('playing', () => setAudioFailure(''), { once: true })
+    element.addEventListener('playing', () => setPromptAudioPlayed(true), { once: true })
     element.addEventListener('ended', () => {
       URL.revokeObjectURL(url)
       if (appAudio.current?.url === url) appAudio.current = null
@@ -182,14 +185,16 @@ export function CollectionReviewer(props: {
           frontHtml={frontHtml}
           onEvent={handleTemplateEvent}
         />
-        {!revealed && props.card.learningRole === 'print_to_sound' && (
+        {!revealed && props.card.learningRole === 'print_to_sound' && !templateHasFirstKanaHint(template) && (
           <div className="review-interventions">
             {!kana ? <button className="text-control" type="button" onClick={useFirstKana}>First kana</button> : <span className="first-kana">{kana}</span>}
           </div>
         )}
-        {revealed && props.card.learningRole === 'print_to_sound' && (
+        {revealed && props.card.learningRole === 'print_to_sound' && props.listeningControl !== 'none' && (
           <div className="review-interventions">
-            <button className="text-control" type="button" onClick={() => void props.onActivateListening().then(setActivationStatus).catch((error) => setActivationStatus(error instanceof Error ? error.message : 'Activation failed.'))}>Activate listening</button>
+            {props.listeningControl === 'activatable' && <button className="text-control" type="button" onClick={() => void props.onActivateListening().then(setActivationStatus).catch((error) => setActivationStatus(error instanceof Error ? error.message : 'Activation failed.'))}>Activate listening</button>}
+            {props.listeningControl === 'active' && <span>Listening active</span>}
+            {props.listeningControl === 'suspended' && <span>Listening suspended</span>}
             {activationStatus && <span role="status">{activationStatus}</span>}
           </div>
         )}
@@ -203,11 +208,11 @@ export function CollectionReviewer(props: {
       </section>
       <footer className="review-footer">
         {!revealed ? (
-          <button className="show-answer-button" type="button" onClick={reveal}>Show answer</button>
+          <button className="show-answer-button" type="button" disabled={Boolean(templateError) || !promptAudioPlayed} onClick={reveal}>{!promptAudioPlayed ? 'Play prompt audio first' : 'Show answer'}</button>
         ) : (
           <div className="grade-grid">
             {ratings.map((rating) => (
-              <button key={rating} className={`grade-button grade-${rating.toLowerCase()}`} type="button" disabled={saving} onClick={() => void grade(rating)}>
+              <button key={rating} className={`grade-button grade-${rating.toLowerCase()}`} type="button" disabled={saving || Boolean(templateError)} onClick={() => void grade(rating)}>
                 <span>{rating}</span>
                 <small>{preview ? formatInterval(preview[rating].intervalMs) : ''}</small>
               </button>

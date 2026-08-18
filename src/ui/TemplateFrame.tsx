@@ -4,7 +4,7 @@ import { bytesToBase64 } from '../collection/ids'
 import type { CardRecord, DeckRecord, MediaAssetRecord, NoteRecord, NoteTypeRecord } from '../collection/types'
 
 export interface TemplateEvent {
-  type: 'typed-answer-changed' | 'hint-used' | 'audio-played' | 'audio-error' | 'template-error' | 'template-ready'
+  type: 'typed-answer-changed' | 'hint-used' | 'audio-played' | 'audio-error' | 'template-error' | 'template-ready' | 'external-link'
   detail: Record<string, unknown>
 }
 
@@ -40,7 +40,8 @@ export function TemplateFrame(props: {
     const update = window.setTimeout(() => void (async () => {
       const payloads = new Map<string, { mimeType: string; base64: string }>()
       for (const asset of props.media) {
-        if (rendered.html.includes(asset.filename) || props.card.requiredMedia.some((name) => name.toLowerCase() === asset.filename.toLowerCase())) {
+        const declared = [...props.card.promptRequiredMedia, ...props.card.supplementaryMedia]
+        if (rendered.html.includes(asset.filename) || declared.some((name) => name.toLowerCase() === asset.filename.toLowerCase())) {
           payloads.set(asset.filename, { mimeType: asset.mimeType, base64: bytesToBase64(new Uint8Array(await asset.blob.arrayBuffer())) })
         }
       }
@@ -50,13 +51,21 @@ export function TemplateFrame(props: {
       cancelled = true
       window.clearTimeout(update)
     }
-  }, [bridgeToken, props.card.requiredMedia, props.media, props.noteType.css, rendered, template])
+  }, [bridgeToken, props.card.promptRequiredMedia, props.card.supplementaryMedia, props.media, props.noteType.css, rendered, template])
 
   useEffect(() => {
     const listener = (event: MessageEvent) => {
       if (event.source !== iframe.current?.contentWindow) return
       const data = event.data as { channel?: string; token?: string; type?: TemplateEvent['type']; detail?: Record<string, unknown> }
       if (data.channel !== TEMPLATE_BRIDGE_CHANNEL || data.token !== bridgeToken || !data.type) return
+      if (data.type === 'external-link') {
+        try {
+          const url = new URL(String(data.detail?.url ?? ''))
+          if (url.protocol === 'https:') window.open(url.href, '_blank', 'noopener,noreferrer')
+        } catch {
+          // Invalid or disallowed URLs are ignored by the parent boundary.
+        }
+      }
       onEvent?.({ type: data.type, detail: data.detail ?? {} })
     }
     window.addEventListener('message', listener)
@@ -81,7 +90,7 @@ export function TemplateFrame(props: {
         ref={iframe}
         className="template-frame"
         title={`${template.name} ${props.side}`}
-        sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+        sandbox="allow-scripts"
         srcDoc={srcDoc}
       />
     </div>

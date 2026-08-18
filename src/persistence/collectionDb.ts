@@ -1,9 +1,11 @@
 import { DATABASE_SCHEMA_VERSION, DYNAMIC_LISTENING_DELAY_MS, REQUESTED_RETENTION_DEFAULT } from '../config'
 import { createSchedulerState } from '../fsrs/adapter'
-import { applyMediaAvailability, requiredMediaForCard } from '../collection/media'
+import { applyMediaAvailability, mediaRequirementsForCard } from '../collection/media'
+import { normalizeCardState } from '../collection/cardState'
 import { deterministicCardId, mediaAssetId, normalizeFilename } from '../collection/ids'
 import { reconcileGeneratedCards } from '../collection/generation'
 import { frontProducesCard } from '../collection/template'
+import { validateCollectionSnapshot } from '../import/validation'
 import type {
   CardRecord,
   CollectionMetadata,
@@ -16,6 +18,7 @@ import type {
   NativeReviewRecord,
   NoteRecord,
   NoteTypeRecord,
+  ValidatedBackupRestore,
   ValidatedCollectionImport,
 } from '../collection/types'
 import type { AbilityRecord, AppSettings, FsrsStateRecord, MigrationRecord, ReviewEvent } from '../types'
@@ -55,10 +58,35 @@ async function one<T>(store: StoreName, key: IDBValidKey): Promise<T | undefined
   return requestResult(database.transaction(store, 'readonly').objectStore(store).get(key)) as Promise<T | undefined>
 }
 
-async function put<T>(store: StoreName, value: T): Promise<void> {
+function touched(metadata: CollectionMetadata, now = new Date()): CollectionMetadata {
+  return { ...metadata, schemaVersion: DATABASE_SCHEMA_VERSION, updatedAt: now.toISOString() }
+}
+
+async function migrateCollectionStateV3(metadata: CollectionMetadata): Promise<void> {
+  if (metadata.schemaVersion >= 3) return
+  const [cards, notes, noteTypes, media, reviews] = await Promise.all([
+    all<CardRecord>(STORES.cards), all<NoteRecord>(STORES.notes), all<NoteTypeRecord>(STORES.noteTypes), all<MediaAssetRecord>(STORES.mediaAssets), all<CollectionReviewRecord>(STORES.reviewEvents),
+  ])
+  const reviewedIds = new Set(reviews.map((review) => review.cardId))
+  const noteById = new Map(notes.map((note) => [note.id, note]))
+  const typeById = new Map(noteTypes.map((type) => [type.id, type]))
+  const normalized = applyMediaAvailability({ cards: cards.map((raw) => {
+    const card = normalizeCardState(raw)
+    const note = noteById.get(card.noteId); const type = note ? typeById.get(note.noteTypeId) : undefined
+    const decision = type?.fields.find((field) => field.name === 'ListeningDecision')
+    const adaptive = decision && note?.fields[decision.ordinal] === 'adaptive'
+    return card.source === 'default' && card.learningRole === 'listening_to_lexeme' && card.state === 'new' && adaptive && !card.activationRequestedAt && !reviewedIds.has(card.id)
+      ? { ...card, dormantByPedagogy: true }
+      : card
+  }), notes, noteTypes, assets: media })
   const database = await openDatabase()
-  const transaction = database.transaction(store, 'readwrite')
-  transaction.objectStore(store).put(value)
+  const transaction = database.transaction([STORES.cards, STORES.metadata, STORES.migrations], 'readwrite')
+  normalized.forEach((card) => transaction.objectStore(STORES.cards).put(card))
+  transaction.objectStore(STORES.metadata).put(touched(metadata))
+  transaction.objectStore(STORES.migrations).put({
+    id: 'database-3-independent-card-controls', appliedAt: new Date().toISOString(), fromVersion: metadata.schemaVersion, toVersion: 3,
+    note: 'Separated suspension, session burial, pedagogical dormancy, and prompt-media blocking without changing scheduler/history state.',
+  })
   await transactionComplete(transaction)
 }
 
@@ -178,6 +206,7 @@ function migratePhase1Reviews(events: ReviewEvent[], cards: CardRecord[], notes:
 export async function initializeCollection(seed: DefaultCollectionSeed, now = new Date()): Promise<void> {
   const existing = await one<CollectionMetadata>(STORES.metadata, 'collection')
   if (existing) {
+    await migrateCollectionStateV3(existing)
     await backfillMediaBindings()
     return
   }
@@ -194,7 +223,8 @@ export async function initializeCollection(seed: DefaultCollectionSeed, now = ne
       const note = seed.notes.find((candidate) => candidate.id === card.noteId)
       const abilityId = note?.stableId ? `${note.stableId}:${card.learningRole}` : ''
       const old = stateByAbility.get(abilityId)
-      return old ? { ...card, fsrsState: old.card, dueAt: old.card.due, dueSort: Date.parse(old.card.due), source: 'phase1_migration' as const } : card
+      const normalized = normalizeCardState(card)
+      return old ? { ...normalized, fsrsState: old.card, dueAt: old.card.due, dueSort: Date.parse(old.card.due), source: 'phase1_migration' as const } : normalized
     }),
     notes: seed.notes,
     noteTypes: seed.noteTypes,
@@ -280,12 +310,14 @@ const COLLECTION_STORES: StoreName[] = [
   STORES.migrations, STORES.testCards, STORES.testReviewEvents,
 ]
 
-export async function replaceCollection(imported: ValidatedCollectionImport): Promise<void> {
+export async function replaceCollection(imported: ValidatedCollectionImport | ValidatedBackupRestore): Promise<void> {
   if (!imported.report.canCommit) throw new Error('The validated import report contains errors; replacement was refused.')
+  const validation = await validateCollectionSnapshot(imported.snapshot)
+  if (validation.errors.length) throw new Error(`Collection replacement validation failed: ${validation.errors[0]}`)
   const database = await openDatabase()
   const transaction = database.transaction(COLLECTION_STORES, 'readwrite')
   COLLECTION_STORES.forEach((store) => transaction.objectStore(store).clear())
-  const snapshot = imported.snapshot
+  const snapshot = { ...imported.snapshot, metadata: touched(imported.snapshot.metadata) }
   snapshot.decks.forEach((value) => transaction.objectStore(STORES.decks).put(value))
   snapshot.noteTypes.forEach((value) => transaction.objectStore(STORES.noteTypes).put(value))
   snapshot.notes.forEach((value) => transaction.objectStore(STORES.notes).put(value))
@@ -300,7 +332,14 @@ export async function replaceCollection(imported: ValidatedCollectionImport): Pr
 }
 
 export async function saveSettings(settings: CollectionSettings): Promise<void> {
-  await put(STORES.settings, settings)
+  const metadata = await one<CollectionMetadata>(STORES.metadata, 'collection')
+  if (!metadata) throw new Error('Collection metadata is missing.')
+  const now = new Date()
+  const database = await openDatabase()
+  const transaction = database.transaction([STORES.settings, STORES.metadata], 'readwrite')
+  transaction.objectStore(STORES.settings).put({ ...settings, updatedAt: now.toISOString() })
+  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
+  await transactionComplete(transaction)
 }
 
 export async function enterTestMode(): Promise<void> {
@@ -344,11 +383,20 @@ export async function unburySessionCards(scope: 'persistent' | 'test' | 'all' = 
     ? [STORES.cards, STORES.testCards]
     : [scope === 'test' ? STORES.testCards : STORES.cards]
   const database = await openDatabase()
-  const transaction = database.transaction(stores, 'readwrite')
+  const transactionStores = scope === 'test' ? stores : [...stores, STORES.metadata]
+  const transaction = database.transaction(transactionStores, 'readwrite')
+  let persistentChanged = false
   for (const storeName of stores) {
     const store = transaction.objectStore(storeName)
     const cards = await requestResult(store.getAll()) as CardRecord[]
-    cards.filter((card) => card.availability === 'buried_session').forEach((card) => store.put({ ...card, availability: 'active' }))
+    cards.filter((card) => normalizeCardState(card).sessionBuried).forEach((card) => {
+      store.put({ ...normalizeCardState(card), sessionBuried: false })
+      if (storeName === STORES.cards) persistentChanged = true
+    })
+  }
+  if (persistentChanged) {
+    const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
+    transaction.objectStore(STORES.metadata).put(touched(metadata))
   }
   await transactionComplete(transaction)
 }
@@ -357,7 +405,8 @@ export async function commitCardReview(cardBefore: CardRecord, cardAfter: CardRe
   const cardStore = mode === 'test' ? STORES.testCards : STORES.cards
   const eventStore = mode === 'test' ? STORES.testReviewEvents : STORES.reviewEvents
   const database = await openDatabase()
-  const transaction = database.transaction([cardStore, eventStore], 'readwrite')
+  const stores = mode === 'live' ? [cardStore, eventStore, STORES.metadata] : [cardStore, eventStore]
+  const transaction = database.transaction(stores, 'readwrite')
   const current = await requestResult(transaction.objectStore(cardStore).get(cardBefore.id)) as CardRecord | undefined
   if (!current || JSON.stringify(current) !== JSON.stringify(cardBefore)) {
     transaction.abort()
@@ -365,40 +414,65 @@ export async function commitCardReview(cardBefore: CardRecord, cardAfter: CardRe
   }
   transaction.objectStore(cardStore).put(cardAfter)
   transaction.objectStore(eventStore).add(event)
+  if (mode === 'live') {
+    const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
+    transaction.objectStore(STORES.metadata).put(touched(metadata, new Date(event.gradedAt)))
+  }
   await transactionComplete(transaction)
 }
 
 export async function saveNote(note: NoteRecord): Promise<void> {
-  const [noteType, cards, decks, media] = await Promise.all([
+  const [noteType, cards, decks, media, notes] = await Promise.all([
     one<NoteTypeRecord>(STORES.noteTypes, note.noteTypeId),
     all<CardRecord>(STORES.cards),
     all<DeckRecord>(STORES.decks),
     all<MediaAssetRecord>(STORES.mediaAssets),
+    all<NoteRecord>(STORES.notes),
   ])
   if (!noteType) throw new Error('Selected note type no longer exists.')
   if (note.fields.length !== noteType.fields.length) throw new Error('Field values do not match the note type.')
-  const existing = cards.filter((card) => card.noteId === note.id)
+  const stableField = noteType.fields.find((field) => field.name === 'StableID')
+  const normalizedNote: NoteRecord = {
+    ...note,
+    stableId: stableField ? note.fields[stableField.ordinal]?.trim() || undefined : note.stableId,
+    sortField: note.fields[noteType.sortFieldOrdinal] ?? note.fields[0] ?? '',
+  }
+  if (stableField && noteType.templates.some((template) => !template.archivedAt && template.learningRole !== 'generic')) {
+    const stableId = normalizedNote.stableId
+    if (!stableId) throw new Error('StableID is required for Vocabulary Japanese semantic-role mapping.')
+    if (notes.some((candidate) => !candidate.archivedAt && candidate.id !== note.id && candidate.noteTypeId === note.noteTypeId && candidate.fields[stableField.ordinal]?.trim().toLocaleLowerCase() === stableId.toLocaleLowerCase())) {
+      throw new Error(`StableID ${stableId} is already used by another note; semantic-role automation was refused.`)
+    }
+  }
+  const existing = cards.filter((card) => card.noteId === normalizedNote.id)
   const generated = applyMediaAvailability({
-    cards: reconcileGeneratedCards({ notes: [note], noteTypes: [noteType], decks, existingCards: existing, defaultDeckId: decks[0]?.id ?? 'deck:default' }),
-    notes: [note],
+    cards: reconcileGeneratedCards({ notes: [normalizedNote], noteTypes: [noteType], decks, existingCards: existing, defaultDeckId: decks[0]?.id ?? 'deck:default' }),
+    notes: [normalizedNote],
     noteTypes: [noteType],
     assets: media,
   })
   const database = await openDatabase()
-  const transaction = database.transaction([STORES.notes, STORES.cards], 'readwrite')
-  transaction.objectStore(STORES.notes).put({ ...note, modifiedAtSeconds: Math.floor(Date.now() / 1000) })
+  const transaction = database.transaction([STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
+  const now = new Date()
+  transaction.objectStore(STORES.notes).put({ ...normalizedNote, archivedAt: undefined, modifiedAtSeconds: Math.floor(now.getTime() / 1000) })
   const generatedIds = new Set(generated.map((card) => card.id))
-  existing.filter((card) => !generatedIds.has(card.id)).forEach((card) => transaction.objectStore(STORES.cards).delete(card.id))
+  existing.filter((card) => !generatedIds.has(card.id) && !card.archivedAt).forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
   generated.forEach((card) => transaction.objectStore(STORES.cards).put(card))
+  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
+  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
   await transactionComplete(transaction)
 }
 
 export async function deleteNote(noteId: string): Promise<void> {
   const cards = (await all<CardRecord>(STORES.cards)).filter((card) => card.noteId === noteId)
   const database = await openDatabase()
-  const transaction = database.transaction([STORES.notes, STORES.cards], 'readwrite')
-  transaction.objectStore(STORES.notes).delete(noteId)
-  cards.forEach((card) => transaction.objectStore(STORES.cards).delete(card.id))
+  const transaction = database.transaction([STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
+  const now = new Date()
+  const note = await requestResult(transaction.objectStore(STORES.notes).get(noteId)) as NoteRecord | undefined
+  if (note) transaction.objectStore(STORES.notes).put({ ...note, archivedAt: now.toISOString() })
+  cards.forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
+  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
+  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
   await transactionComplete(transaction)
 }
 
@@ -410,31 +484,51 @@ export async function saveNoteType(noteType: NoteTypeRecord, allowRemovedTemplat
     all<DeckRecord>(STORES.decks),
     all<MediaAssetRecord>(STORES.mediaAssets),
   ])
-  const removed = existing?.templates.filter((template) => !noteType.templates.some((candidate) => candidate.id === template.id)) ?? []
-  if (removed.length && !allowRemovedTemplates) throw new Error('Removing a template deletes its generated cards. Confirm the destructive operation first.')
+  const fieldNames = noteType.fields.map((field) => field.name.trim())
+  if (fieldNames.some((name) => !name)) throw new Error('Field names cannot be empty.')
+  if (new Set(fieldNames.map((name) => name.toLocaleLowerCase())).size !== fieldNames.length) throw new Error('Field names must be unique within a note type.')
+  const markedSort = noteType.fields.find((field) => field.isSortField)?.id
+    ?? existing?.fields.find((field) => field.ordinal === existing.sortFieldOrdinal)?.id
+    ?? noteType.fields[0]?.id
+  if (!markedSort) throw new Error('A note type must have at least one field.')
+  const normalizedFields = noteType.fields.map((field, ordinal) => ({ ...field, name: field.name.trim(), ordinal, isSortField: field.id === markedSort }))
+  const sortFieldOrdinal = normalizedFields.findIndex((field) => field.id === markedSort)
+  const incomingTemplates = noteType.templates.filter((template) => !template.archivedAt).map((template, ordinal) => ({ ...template, ordinal }))
+  const removed = existing?.templates.filter((template) => !template.archivedAt && !incomingTemplates.some((candidate) => candidate.id === template.id)) ?? []
+  if (removed.length && !allowRemovedTemplates) throw new Error('Removing a template archives its generated cards while preserving review history. Confirm the destructive operation first.')
+  const previouslyArchived = existing?.templates.filter((template) => template.archivedAt && !incomingTemplates.some((candidate) => candidate.id === template.id)) ?? []
+  const now = new Date()
+  const normalizedType: NoteTypeRecord = {
+    ...noteType,
+    fields: normalizedFields,
+    sortFieldOrdinal,
+    templates: [...incomingTemplates, ...previouslyArchived, ...removed.map((template) => ({ ...template, archivedAt: now.toISOString() }))],
+  }
   const affectedNotes = notes.filter((note) => note.noteTypeId === noteType.id)
   const removedIds = new Set(removed.map((template) => template.id))
   const remappedNotes = existing ? affectedNotes.map((note) => {
     const oldValueByFieldId = new Map(existing.fields.map((field) => [field.id, note.fields[field.ordinal] ?? '']))
-    const fields = noteType.fields.map((field) => oldValueByFieldId.get(field.id) ?? '')
-    const stableField = noteType.fields.find((field) => field.name === 'StableID')
-    return { ...note, fields, stableId: stableField ? fields[stableField.ordinal]?.trim() || undefined : undefined, sortField: fields[noteType.sortFieldOrdinal] ?? fields[0] ?? '' }
+    const fields = normalizedType.fields.map((field) => oldValueByFieldId.get(field.id) ?? '')
+    const stableField = normalizedType.fields.find((field) => field.name === 'StableID')
+    return { ...note, fields, stableId: stableField ? fields[stableField.ordinal]?.trim() || undefined : undefined, sortField: fields[normalizedType.sortFieldOrdinal] ?? fields[0] ?? '' }
   }) : []
   const affectedNoteIds = new Set(affectedNotes.map((note) => note.id))
   const affectedCards = cards.filter((card) => affectedNoteIds.has(card.noteId) && !removedIds.has(card.templateId))
   const reconciledCards = applyMediaAvailability({
-    cards: reconcileGeneratedCards({ notes: remappedNotes, noteTypes: [noteType], decks, existingCards: affectedCards, defaultDeckId: decks[0]?.id ?? 'deck:default' }),
+    cards: reconcileGeneratedCards({ notes: remappedNotes, noteTypes: [normalizedType], decks, existingCards: affectedCards, defaultDeckId: decks[0]?.id ?? 'deck:default' }),
     notes: remappedNotes,
-    noteTypes: [noteType],
+    noteTypes: [normalizedType],
     assets: media,
   })
   const database = await openDatabase()
-  const transaction = database.transaction([STORES.noteTypes, STORES.notes, STORES.cards], 'readwrite')
-  transaction.objectStore(STORES.noteTypes).put(noteType)
+  const transaction = database.transaction([STORES.noteTypes, STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
+  transaction.objectStore(STORES.noteTypes).put(normalizedType)
   remappedNotes.forEach((note) => transaction.objectStore(STORES.notes).put(note))
   const reconciledIds = new Set(reconciledCards.map((card) => card.id))
-  cards.filter((card) => affectedNoteIds.has(card.noteId) && !reconciledIds.has(card.id)).forEach((card) => transaction.objectStore(STORES.cards).delete(card.id))
+  cards.filter((card) => affectedNoteIds.has(card.noteId) && !reconciledIds.has(card.id) && !card.archivedAt).forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
   reconciledCards.forEach((card) => transaction.objectStore(STORES.cards).put(card))
+  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
+  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
   await transactionComplete(transaction)
 }
 
@@ -443,15 +537,28 @@ export async function deleteNoteType(noteTypeId: string): Promise<void> {
   const affectedNotes = notes.filter((note) => note.noteTypeId === noteTypeId)
   const affectedNoteIds = new Set(affectedNotes.map((note) => note.id))
   const database = await openDatabase()
-  const transaction = database.transaction([STORES.noteTypes, STORES.notes, STORES.cards], 'readwrite')
-  transaction.objectStore(STORES.noteTypes).delete(noteTypeId)
-  affectedNotes.forEach((note) => transaction.objectStore(STORES.notes).delete(note.id))
-  cards.filter((card) => affectedNoteIds.has(card.noteId)).forEach((card) => transaction.objectStore(STORES.cards).delete(card.id))
+  const transaction = database.transaction([STORES.noteTypes, STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
+  const now = new Date()
+  const noteType = await requestResult(transaction.objectStore(STORES.noteTypes).get(noteTypeId)) as NoteTypeRecord | undefined
+  if (noteType) transaction.objectStore(STORES.noteTypes).put({ ...noteType, archivedAt: now.toISOString(), templates: noteType.templates.map((template) => ({ ...template, archivedAt: template.archivedAt ?? now.toISOString() })) })
+  affectedNotes.forEach((note) => transaction.objectStore(STORES.notes).put({ ...note, archivedAt: now.toISOString() }))
+  cards.filter((card) => affectedNoteIds.has(card.noteId)).forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
+  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
+  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
   await transactionComplete(transaction)
 }
 
 export async function saveCard(card: CardRecord): Promise<void> {
-  await put(STORES.cards, card)
+  const normalized = normalizeCardState(card)
+  if (!Number.isFinite(Date.parse(normalized.dueAt))) throw new Error('Card due date is invalid.')
+  const coherent = normalized.fsrsState ? { ...normalized, dueSort: Date.parse(normalized.dueAt), fsrsState: { ...normalized.fsrsState, due: normalized.dueAt } } : normalized
+  const metadata = await one<CollectionMetadata>(STORES.metadata, 'collection')
+  if (!metadata) throw new Error('Collection metadata is missing.')
+  const database = await openDatabase()
+  const transaction = database.transaction([STORES.cards, STORES.metadata], 'readwrite')
+  transaction.objectStore(STORES.cards).put(coherent)
+  transaction.objectStore(STORES.metadata).put(touched(metadata))
+  await transactionComplete(transaction)
 }
 
 export async function saveMediaAssets(assets: MediaAssetRecord[]): Promise<CardRecord[]> {
@@ -461,7 +568,7 @@ export async function saveMediaAssets(assets: MediaAssetRecord[]): Promise<CardR
   const media = [...byFilename.values()]
   const cards = applyMediaAvailability({ cards: snapshot.cards, notes: snapshot.notes, noteTypes: snapshot.noteTypes, assets: media })
   const database = await openDatabase()
-  const transaction = database.transaction([STORES.mediaAssets, STORES.cards], 'readwrite')
+  const transaction = database.transaction([STORES.mediaAssets, STORES.cards, STORES.metadata], 'readwrite')
   for (const asset of assets) {
     snapshot.media
       .filter((existing) => existing.id !== asset.id && existing.filename.toLocaleLowerCase('en-US') === asset.filename.toLocaleLowerCase('en-US'))
@@ -469,6 +576,7 @@ export async function saveMediaAssets(assets: MediaAssetRecord[]): Promise<CardR
   }
   assets.forEach((asset) => transaction.objectStore(STORES.mediaAssets).put(asset))
   cards.forEach((card) => transaction.objectStore(STORES.cards).put(card))
+  transaction.objectStore(STORES.metadata).put(touched(snapshot.metadata))
   await transactionComplete(transaction)
   return cards
 }
@@ -480,22 +588,33 @@ export async function deleteMediaAsset(id: string): Promise<void> {
   const remaining = snapshot.media.filter((candidate) => candidate.id !== id)
   const cards = applyMediaAvailability({ cards: snapshot.cards, notes: snapshot.notes, noteTypes: snapshot.noteTypes, assets: remaining })
   const database = await openDatabase()
-  const transaction = database.transaction([STORES.mediaAssets, STORES.cards], 'readwrite')
+  const transaction = database.transaction([STORES.mediaAssets, STORES.cards, STORES.metadata], 'readwrite')
   transaction.objectStore(STORES.mediaAssets).delete(id)
   cards.forEach((card) => transaction.objectStore(STORES.cards).put(card))
+  transaction.objectStore(STORES.metadata).put(touched(snapshot.metadata))
   await transactionComplete(transaction)
 }
 
-export async function activateListening(noteId: string, now = new Date(), mode: 'test' | 'live' = 'live'): Promise<{ status: 'activated' | 'already_active'; card: CardRecord }> {
+export type ListeningActivationStatus = 'activated' | 'already_active' | 'manually_suspended' | 'waiting_for_audio'
+
+export async function activateListening(noteId: string, now = new Date(), mode: 'test' | 'live' = 'live'): Promise<{ status: ListeningActivationStatus; card: CardRecord }> {
   const snapshot = await getCollectionSnapshot({ includeMedia: true, testOverlay: mode === 'test' })
   const note = snapshot.notes.find((candidate) => candidate.id === noteId)
   if (!note) throw new Error('The note no longer exists.')
   const noteType = snapshot.noteTypes.find((candidate) => candidate.id === note.noteTypeId)
   if (!noteType) throw new Error('The note type no longer exists.')
-  const template = noteType.templates.find((candidate) => candidate.learningRole === 'listening_to_lexeme')
+  if (note.stableId && snapshot.notes.some((candidate) => !candidate.archivedAt && candidate.id !== note.id && candidate.noteTypeId === note.noteTypeId && candidate.stableId?.toLocaleLowerCase() === note.stableId?.toLocaleLowerCase())) {
+    throw new Error(`Duplicate StableID ${note.stableId}; Listening activation was refused.`)
+  }
+  const templates = noteType.templates.filter((candidate) => !candidate.archivedAt && candidate.learningRole === 'listening_to_lexeme')
+  if (templates.length > 1) throw new Error('This note has multiple Listening → Lexeme templates; activation was refused.')
+  const template = templates[0]
   if (!template) throw new Error('This note type has no Listening → Lexeme template.')
-  let card = snapshot.cards.find((candidate) => candidate.noteId === note.id && candidate.learningRole === 'listening_to_lexeme')
-  if (card?.activationRequestedAt) return { status: 'already_active', card }
+  const siblings = snapshot.cards.filter((candidate) => !candidate.archivedAt && candidate.noteId === note.id && candidate.learningRole === 'listening_to_lexeme')
+  if (siblings.length > 1) throw new Error('Multiple Listening siblings exist for this note; activation was refused.')
+  let card = siblings[0]
+  if (card?.userSuspended) return { status: 'manually_suspended', card }
+  if (card && !card.dormantByPedagogy) return { status: 'already_active', card }
   const adaptiveField = noteType.fields.find((field) => field.name === 'ListeningDecision')
   const adaptive = adaptiveField && note.fields[adaptiveField.ordinal] === 'adaptive'
   if (!card && !frontProducesCard({ note, noteType, template }) && !adaptive) throw new Error('The listening template generation rule does not create a card for this note.')
@@ -504,21 +623,25 @@ export async function activateListening(noteId: string, now = new Date(), mode: 
     const id = deterministicCardId(note.id, template.id)
     card = {
       id, noteId: note.id, deckId: snapshot.decks[0]!.id, templateId: template.id, templateOrdinal: template.ordinal,
-      learningRole: 'listening_to_lexeme', state: 'new', availability: 'active', dueAt: target.toISOString(), dueSort: target.getTime(),
-      flags: 0, fsrsState: createSchedulerState(id, target).card, requiredMedia: [], generationFingerprint: `${note.id}::${template.id}`, source: note.source,
+      learningRole: 'listening_to_lexeme', state: 'new', userSuspended: false, sessionBuried: false, dormantByPedagogy: false, dueAt: target.toISOString(), dueSort: target.getTime(),
+      flags: 0, fsrsState: createSchedulerState(id, target).card, promptRequiredMedia: [], missingPromptMedia: [], supplementaryMedia: [], generationFingerprint: `${note.id}::${template.id}`, source: note.source,
     }
   }
-  const requiredMedia = requiredMediaForCard(card, note, noteType)
-  const available = new Set(snapshot.media.map((asset) => asset.filename.toLocaleLowerCase('en-US')))
-  const blocked = requiredMedia.some((filename) => !available.has(filename.toLocaleLowerCase('en-US')))
+  const requirements = mediaRequirementsForCard(card, note, noteType)
+  const available = new Set(snapshot.media.map((asset) => normalizeFilename(asset.filename)))
+  const missingPromptMedia = requirements.promptRequiredMedia.filter((filename) => !available.has(normalizeFilename(filename)))
+  const scheduler = card.fsrsState ? { ...card.fsrsState, due: target.toISOString() } : createSchedulerState(card.id, target).card
   card = {
     ...card,
-    availability: blocked ? 'blocked_missing_media' : 'active',
+    dormantByPedagogy: false,
     dueAt: target.toISOString(),
     dueSort: target.getTime(),
+    fsrsState: scheduler,
     targetedInterventionDueAt: target.toISOString(),
     activationRequestedAt: now.toISOString(),
-    requiredMedia,
+    promptRequiredMedia: requirements.promptRequiredMedia,
+    missingPromptMedia,
+    supplementaryMedia: requirements.supplementaryMedia,
   }
   const activation: ListeningActivation = {
     id: `activation:${card.id}`,
@@ -531,10 +654,13 @@ export async function activateListening(noteId: string, now = new Date(), mode: 
   }
   const database = await openDatabase()
   const cardStore = mode === 'test' ? STORES.testCards : STORES.cards
-  const stores = mode === 'test' ? [cardStore] : [cardStore, STORES.activations]
+  const stores = mode === 'test' ? [cardStore] : [cardStore, STORES.activations, STORES.metadata]
   const transaction = database.transaction(stores, 'readwrite')
   transaction.objectStore(cardStore).put(card)
-  if (mode === 'live') transaction.objectStore(STORES.activations).put(activation)
+  if (mode === 'live') {
+    transaction.objectStore(STORES.activations).put(activation)
+    transaction.objectStore(STORES.metadata).put(touched(snapshot.metadata, now))
+  }
   await transactionComplete(transaction)
-  return { status: 'activated', card }
+  return { status: missingPromptMedia.length ? 'waiting_for_audio' : 'activated', card }
 }

@@ -124,6 +124,10 @@ export function frontProducesCard(context: Omit<TemplateContext, 'side'>): boole
   return Boolean(visible) && rendered.unsupported.length === 0
 }
 
+export function templateHasFirstKanaHint(template: CardTemplate): boolean {
+  return /reading-hint-button|data-jlt-event\s*=\s*["']hint:first_kana["']|data-jlt-hint\s*=\s*["']first_kana["']/i.test(template.frontHtml)
+}
+
 export const TEMPLATE_BRIDGE_CHANNEL = 'jlt-template-v1'
 
 export function buildSandboxDocument(options: {
@@ -208,6 +212,15 @@ export function buildSandboxDocument(options: {
   addEventListener('click', event => {
     const target = event.target?.closest?.('#reading-hint-button,[data-jlt-event="hint:first_kana"]');
     if (target) send('hint-used', { hint: 'first_kana' });
+    const link = event.target?.closest?.('a[href]');
+    if (link) {
+      const href = link.getAttribute('href') || '';
+      if (href.toLowerCase().startsWith('https://')) {
+        event.preventDefault();
+        event.stopPropagation();
+        send('external-link', { url: href });
+      }
+    }
   }, true);
   addEventListener('play', event => send('audio-played', { src: event.target?.currentSrc || '' }), true);
   addEventListener('error', event => {
@@ -216,5 +229,5 @@ export function buildSandboxDocument(options: {
   send('template-ready');
 })();
 </script>`
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; media-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><base target="_blank"><style>${options.css}</style></head><body class="card">${mediaBootstrap}${html}${bridge}</body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; media-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><style>${options.css}</style></head><body class="card">${mediaBootstrap}${html}${bridge}</body></html>`
 }

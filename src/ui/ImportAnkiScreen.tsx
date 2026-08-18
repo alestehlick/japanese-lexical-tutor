@@ -67,8 +67,10 @@ export default function ImportAnkiScreen(props: { snapshot: CollectionSnapshot; 
             <div><dt>Review log</dt><dd>{report.reviewLogEntries}</dd></div>
             <div><dt>Media</dt><dd>{report.mediaFiles}</dd></div>
             <div><dt>Suspended</dt><dd>{report.suspendedCards}</dd></div>
-            <div><dt>New / learning / review</dt><dd>{report.newCards} / {report.learningCards} / {report.reviewCards}</dd></div>
-            <div><dt>Reconstructed / inexact</dt><dd>{report.reconstructedCards} / {report.inexactCards}</dd></div>
+            <div><dt>Buried</dt><dd>{report.buriedCards}</dd></div>
+            <div><dt>New / learning / review / relearning</dt><dd>{report.newCards} / {report.learningCards} / {report.reviewCards} / {report.relearningCards}</dd></div>
+            <div><dt>Exact / inexact mature</dt><dd>{report.exactMatureCards} / {report.inexactCards}</dd></div>
+            <div><dt>Missing memory / invalid parameters</dt><dd>{report.missingMemoryStateCards} / {report.invalidParameterCards}</dd></div>
             <div><dt>Scheduling fidelity</dt><dd>{report.schedulingFidelity.replaceAll('_', ' ')}</dd></div>
             <div><dt>Live gate</dt><dd>{report.canEnterLive ? 'Passed' : 'Not passed'}</dd></div>
           </dl>

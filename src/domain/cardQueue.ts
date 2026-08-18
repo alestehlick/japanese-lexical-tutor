@@ -1,4 +1,5 @@
 import type { CardRecord, NoteRecord } from '../collection/types'
+import { isCardActionable } from '../collection/cardState'
 
 export interface QueueSelection {
   card: CardRecord | null
@@ -6,7 +7,7 @@ export interface QueueSelection {
 }
 
 function actionable(card: CardRecord, now: Date): boolean {
-  return card.availability === 'active' && card.dueSort <= now.getTime()
+  return isCardActionable(card, now)
 }
 
 export function dueCardCount(cards: CardRecord[], now: Date): number {

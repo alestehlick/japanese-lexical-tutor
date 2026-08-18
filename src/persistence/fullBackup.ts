@@ -1,5 +1,8 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import type { CollectionSnapshot, MediaAssetRecord, ValidatedCollectionImport } from '../collection/types'
+import type { CollectionSnapshot, MediaAssetRecord, ValidatedBackupRestore } from '../collection/types'
+import { normalizeCardState } from '../collection/cardState'
+import { applyMediaAvailability } from '../collection/media'
+import { DATABASE_SCHEMA_VERSION } from '../config'
 import { validateCollectionSnapshot } from '../import/validation'
 
 interface BackupMediaManifest {
@@ -56,7 +59,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export async function parseFullBackup(file: File | Uint8Array): Promise<ValidatedCollectionImport> {
+export async function parseFullBackup(file: File | Uint8Array): Promise<ValidatedBackupRestore> {
   const bytes = file instanceof File ? new Uint8Array(await file.arrayBuffer()) : file
   let files: Record<string, Uint8Array>
   try {
@@ -94,38 +97,28 @@ export async function parseFullBackup(file: File | Uint8Array): Promise<Validate
       blob: new Blob([new Uint8Array(payload)], { type: String(value.mimeType || 'application/octet-stream') }),
     }
   })
-  const snapshot = { ...(parsed.collection as unknown as Omit<CollectionSnapshot, 'media'>), media }
+  const raw = { ...(parsed.collection as unknown as Omit<CollectionSnapshot, 'media'>), media }
+  const now = new Date().toISOString()
+  const snapshot: CollectionSnapshot = {
+    ...raw,
+    metadata: { ...raw.metadata, schemaVersion: DATABASE_SCHEMA_VERSION, updatedAt: now },
+    cards: applyMediaAvailability({ cards: raw.cards.map((card) => normalizeCardState(card)), notes: raw.notes, noteTypes: raw.noteTypes, assets: media }),
+  }
   const validation = await validateCollectionSnapshot(snapshot)
   return {
     snapshot,
     report: {
+      kind: 'jlt_full_backup',
       filename: file instanceof File ? file.name : 'collection-backup.jlt.zip',
-      packageVersion: 'legacy-2',
-      detectedCollectionFilename: 'manifest.json',
       decks: snapshot.decks.length,
       noteTypes: snapshot.noteTypes.length,
       notes: snapshot.notes.length,
       cards: snapshot.cards.length,
-      reviewLogEntries: snapshot.reviewEvents.length,
+      reviewEvents: snapshot.reviewEvents.length,
       mediaFiles: snapshot.media.length,
-      suspendedCards: snapshot.cards.filter((card) => card.availability === 'suspended').length,
-      newCards: snapshot.cards.filter((card) => card.state === 'new').length,
-      learningCards: snapshot.cards.filter((card) => card.state === 'learning' || card.state === 'relearning').length,
-      reviewCards: snapshot.cards.filter((card) => card.state === 'review').length,
-      reconstructedCards: 0,
-      inexactCards: 0,
-      schedulingHistoryIncluded: snapshot.reviewEvents.length > 0,
-      schedulingFidelity: snapshot.metadata.sourcePackage?.schedulingFidelity ?? 'absent',
       warnings: validation.warnings,
       errors: validation.errors,
-      roleAssignments: {
-        generic: snapshot.cards.filter((card) => card.learningRole === 'generic').length,
-        print_to_sound: snapshot.cards.filter((card) => card.learningRole === 'print_to_sound').length,
-        listening_to_lexeme: snapshot.cards.filter((card) => card.learningRole === 'listening_to_lexeme').length,
-        anchored_production: snapshot.cards.filter((card) => card.learningRole === 'anchored_production').length,
-      },
       canCommit: validation.errors.length === 0,
-      canEnterLive: snapshot.settings.installationMode === 'live' && validation.errors.length === 0,
     },
   }
 }

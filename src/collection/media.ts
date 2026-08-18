@@ -40,14 +40,31 @@ function noteValue(note: NoteRecord, noteType: NoteTypeRecord, fieldName: string
   return field ? note.fields[field.ordinal] ?? '' : ''
 }
 
-export function requiredMediaForCard(card: CardRecord, note: NoteRecord, noteType: NoteTypeRecord): string[] {
+export interface CardMediaRequirements {
+  promptRequiredMedia: string[]
+  supplementaryMedia: string[]
+}
+
+export function mediaRequirementsForCard(card: CardRecord, note: NoteRecord, noteType: NoteTypeRecord): CardMediaRequirements {
   const template = noteType.templates.find((candidate) => candidate.id === card.templateId)
-  if (!template) return []
-  const roleField = card.learningRole === 'listening_to_lexeme' ? 'ListeningAudioFilename' : card.learningRole === 'generic' ? '' : 'WordAudioFilename'
-  const explicit = roleField ? noteValue(note, noteType, roleField).trim() : ''
-  const rendered = renderAnkiTemplate({ note, noteType, template, card, side: 'front' })
-  return [...new Set([...(explicit ? [explicit] : []), ...extractMediaFilenames(rendered.html)])]
-    .filter((name) => isAudioFilename(name))
+  if (!template) return { promptRequiredMedia: [], supplementaryMedia: [] }
+  const front = renderAnkiTemplate({ note, noteType, template, card, side: 'front' })
+  const back = renderAnkiTemplate({ note, noteType, template, card, side: 'back', frontHtml: front.html })
+  const prompt = new Set(extractMediaFilenames(front.html))
+  if (card.learningRole === 'listening_to_lexeme') {
+    const listening = noteValue(note, noteType, 'ListeningAudioFilename').trim()
+    if (listening) prompt.add(listening)
+  }
+  const supplementary = new Set(extractMediaFilenames(back.html))
+  if (card.learningRole === 'print_to_sound' || card.learningRole === 'anchored_production' || card.learningRole === 'listening_to_lexeme') {
+    const word = noteValue(note, noteType, 'WordAudioFilename').trim()
+    if (word) supplementary.add(word)
+  }
+  for (const filename of prompt) supplementary.delete(filename)
+  return {
+    promptRequiredMedia: [...prompt],
+    supplementaryMedia: [...supplementary],
+  }
 }
 
 export interface MediaMatchReport {
@@ -165,15 +182,21 @@ export function applyMediaAvailability(input: {
     const note = noteById.get(card.noteId)
     const noteType = note ? noteTypeById.get(note.noteTypeId) : undefined
     if (!note || !noteType) return card
-    const requiredMedia = requiredMediaForCard(card, note, noteType)
-    const missing = requiredMedia.some((filename) => !available.has(normalizeFilename(filename)))
-    const availability = missing
-      ? 'blocked_missing_media'
-      : card.availability === 'blocked_missing_media'
-        ? card.activationRequestedAt || card.source !== 'default'
-          ? 'active'
-          : card.availability
-        : card.availability
-    return { ...card, requiredMedia, availability }
+    const requirements = mediaRequirementsForCard(card, note, noteType)
+    const missing = requirements.promptRequiredMedia.filter((filename) => !available.has(normalizeFilename(filename)))
+    return {
+      ...card,
+      ...requirements,
+      // Media is an operational overlay only. Supplying/removing it never mutates
+      // suspension, dormancy, due state, memory state, or review history.
+      promptRequiredMedia: requirements.promptRequiredMedia,
+      missingPromptMedia: missing,
+      supplementaryMedia: requirements.supplementaryMedia,
+    }
   })
+}
+
+export function missingPromptMedia(card: CardRecord, assets: MediaAssetRecord[]): string[] {
+  const available = new Set(assets.map((asset) => normalizeFilename(asset.filename)))
+  return card.promptRequiredMedia.filter((filename) => !available.has(normalizeFilename(filename)))
 }

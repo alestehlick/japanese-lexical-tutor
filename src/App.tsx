@@ -144,6 +144,15 @@ export default function App() {
   const reviewNote = reviewCard ? snapshot.notes.find((note) => note.id === reviewCard.noteId) : undefined
   const reviewNoteType = reviewNote ? snapshot.noteTypes.find((noteType) => noteType.id === reviewNote.noteTypeId) : undefined
   const reviewDeck = reviewCard ? snapshot.decks.find((deck) => deck.id === reviewCard.deckId) : undefined
+  const listeningTemplate = reviewNoteType?.templates.find((template) => !template.archivedAt && template.learningRole === 'listening_to_lexeme')
+  const listeningSibling = reviewNote ? snapshot.cards.find((card) => !card.archivedAt && card.noteId === reviewNote.id && card.learningRole === 'listening_to_lexeme') : undefined
+  const listeningControl = !listeningTemplate
+    ? 'none' as const
+    : listeningSibling?.userSuspended
+      ? 'suspended' as const
+      : !listeningSibling || listeningSibling.dormantByPedagogy
+        ? 'activatable' as const
+        : 'active' as const
   const managementProps = {
     snapshot,
     onBack: () => void navigate('home'),
@@ -152,7 +161,7 @@ export default function App() {
 
   return (
     <div className="app" style={artworkStyle}>
-      {screen === 'home' && <HomeScreen due={due} counts={{ notes: snapshot.notes.length, cards: snapshot.cards.length }} settings={snapshot.settings} onNavigate={(next) => void navigate(next)} onTestMode={beginTest} onLeaveTest={discardTest} />}
+      {screen === 'home' && <HomeScreen due={due} counts={{ notes: snapshot.notes.filter((note) => !note.archivedAt).length, cards: snapshot.cards.filter((card) => !card.archivedAt).length }} settings={snapshot.settings} onNavigate={(next) => void navigate(next)} onTestMode={beginTest} onLeaveTest={discardTest} />}
       {screen === 'review' && reviewCard && reviewNote && reviewNoteType && (
         <CollectionReviewer
           key={reviewCard.id}
@@ -163,13 +172,20 @@ export default function App() {
           media={snapshot.media}
           settings={snapshot.settings}
           progress={`${reviewedCount + 1} · ${due} due`}
+          listeningControl={listeningControl}
           onExit={() => void navigate('home')}
           onGrade={graded}
           onActivateListening={async () => {
             const mode = snapshot.settings.installationMode === 'test' ? 'test' : 'live'
             const result = await activateListening(reviewNote.id, new Date(), mode)
             await refresh()
-            return result.status === 'already_active' ? 'Listening is already active.' : result.card.availability === 'blocked_missing_media' ? 'Activation saved; card is blocked until its audio is imported.' : 'Listening will surface in about 15 minutes.'
+            return result.status === 'already_active'
+              ? 'Listening already active.'
+              : result.status === 'manually_suspended'
+                ? 'Listening card is manually suspended.'
+                : result.status === 'waiting_for_audio'
+                  ? 'Listening activation saved; waiting for audio.'
+                  : 'Listening scheduled in ~15 min.'
           }}
         />
       )}

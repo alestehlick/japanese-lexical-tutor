@@ -8,11 +8,13 @@ export type LearningRole =
   | 'listening_to_lexeme'
   | 'anchored_production'
 export type CardState = 'new' | 'learning' | 'review' | 'relearning'
-export type CardAvailability =
+export type CardOperationalStatus =
   | 'active'
-  | 'suspended'
+  | 'suspended_by_user'
   | 'buried_session'
+  | 'dormant_by_pedagogy'
   | 'blocked_missing_media'
+  | 'archived'
 
 export interface AnkiIdentity {
   ankiId?: string
@@ -53,6 +55,7 @@ export interface CardTemplate {
   learningRole: LearningRole
   modifiedAtSeconds?: number
   rawConfigBase64?: string
+  archivedAt?: string
 }
 
 export interface NoteTypeRecord extends AnkiIdentity {
@@ -65,6 +68,7 @@ export interface NoteTypeRecord extends AnkiIdentity {
   sortFieldOrdinal: number
   source: 'default' | 'anki_import' | 'user'
   rawConfigBase64?: string
+  archivedAt?: string
 }
 
 export interface NoteRecord extends AnkiIdentity {
@@ -79,6 +83,7 @@ export interface NoteRecord extends AnkiIdentity {
   flags: number
   source: 'default' | 'anki_import' | 'user' | 'phase1_migration'
   rawData?: string
+  archivedAt?: string
 }
 
 export interface ImportedSchedulingState {
@@ -108,7 +113,9 @@ export interface CardRecord extends AnkiIdentity {
   templateOrdinal: number
   learningRole: LearningRole
   state: CardState
-  availability: CardAvailability
+  userSuspended: boolean
+  sessionBuried: boolean
+  dormantByPedagogy: boolean
   dueAt: string
   dueSort: number
   flags: number
@@ -116,7 +123,11 @@ export interface CardRecord extends AnkiIdentity {
   fsrsState?: SerializedFsrsCard
   targetedInterventionDueAt?: string
   activationRequestedAt?: string
-  requiredMedia: string[]
+  promptRequiredMedia: string[]
+  missingPromptMedia: string[]
+  supplementaryMedia: string[]
+  manualDueOverrideAt?: string
+  archivedAt?: string
   generationFingerprint: string
   source: 'default' | 'anki_import' | 'user' | 'phase1_migration'
 }
@@ -247,11 +258,17 @@ export interface ImportValidationReport {
   reviewLogEntries: number
   mediaFiles: number
   suspendedCards: number
+  buriedCards: number
   newCards: number
   learningCards: number
   reviewCards: number
   reconstructedCards: number
   inexactCards: number
+  exactMatureCards: number
+  missingMemoryStateCards: number
+  invalidParameterCards: number
+  relearningCards: number
+  dueStateSummary: Record<string, number>
   schedulingHistoryIncluded: boolean
   schedulingFidelity: 'exact' | 'preserved_initial_state' | 'approximate' | 'absent'
   warnings: string[]
@@ -264,4 +281,23 @@ export interface ImportValidationReport {
 export interface ValidatedCollectionImport {
   snapshot: CollectionSnapshot
   report: ImportValidationReport
+}
+
+export interface BackupRestoreReport {
+  kind: 'jlt_full_backup'
+  filename: string
+  decks: number
+  noteTypes: number
+  notes: number
+  cards: number
+  reviewEvents: number
+  mediaFiles: number
+  warnings: string[]
+  errors: string[]
+  canCommit: boolean
+}
+
+export interface ValidatedBackupRestore {
+  snapshot: CollectionSnapshot
+  report: BackupRestoreReport
 }
