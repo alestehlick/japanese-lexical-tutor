@@ -6,11 +6,14 @@ const repositoryBase = '/japanese-lexical-tutor/'
 
 export default defineConfig(({ command }) => ({
   base: command === 'serve' ? '/' : repositoryBase,
+  optimizeDeps: {
+    exclude: ['@bokuweb/zstd-wasm'],
+  },
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['media/_Jap background-dark.png'],
+      includeAssets: ['media/_Jap background-dark.png', 'icons/apple-touch-icon.png'],
       manifest: {
         name: 'Japanese Lexical Tutor',
         short_name: 'Lexical Tutor',
@@ -23,15 +26,27 @@ export default defineConfig(({ command }) => ({
         start_url: '.',
         icons: [
           {
-            src: 'media/_Jap background-dark.png',
-            sizes: 'any',
+            src: 'icons/icon-192.png',
+            sizes: '192x192',
             type: 'image/png',
             purpose: 'any',
+          },
+          {
+            src: 'icons/icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: 'icons/icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
           },
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,json,png,mp3,ico}'],
+        globPatterns: ['**/*.{js,css,html,json,png,mp3,ico,wasm}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,

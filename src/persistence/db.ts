@@ -97,6 +97,42 @@ export function openDatabase(): Promise<IDBDatabase> {
       if (!database.objectStoreNames.contains(STORES.metadata)) {
         database.createObjectStore(STORES.metadata, { keyPath: 'id' })
       }
+
+      const decks = database.objectStoreNames.contains(STORES.decks)
+        ? transaction.objectStore(STORES.decks)
+        : database.createObjectStore(STORES.decks, { keyPath: 'id' })
+      if (!decks.indexNames.contains('name')) decks.createIndex('name', 'name')
+
+      const noteTypes = database.objectStoreNames.contains(STORES.noteTypes)
+        ? transaction.objectStore(STORES.noteTypes)
+        : database.createObjectStore(STORES.noteTypes, { keyPath: 'id' })
+      if (!noteTypes.indexNames.contains('name')) noteTypes.createIndex('name', 'name')
+
+      const notes = database.objectStoreNames.contains(STORES.notes)
+        ? transaction.objectStore(STORES.notes)
+        : database.createObjectStore(STORES.notes, { keyPath: 'id' })
+      if (!notes.indexNames.contains('noteTypeId')) notes.createIndex('noteTypeId', 'noteTypeId')
+      if (!notes.indexNames.contains('stableId')) notes.createIndex('stableId', 'stableId')
+
+      const cards = database.objectStoreNames.contains(STORES.cards)
+        ? transaction.objectStore(STORES.cards)
+        : database.createObjectStore(STORES.cards, { keyPath: 'id' })
+      if (!cards.indexNames.contains('noteId')) cards.createIndex('noteId', 'noteId')
+      if (!cards.indexNames.contains('deckId')) cards.createIndex('deckId', 'deckId')
+      if (!cards.indexNames.contains('dueSort')) cards.createIndex('dueSort', 'dueSort')
+      if (!cards.indexNames.contains('availability')) cards.createIndex('availability', 'availability')
+
+      const mediaAssets = database.objectStoreNames.contains(STORES.mediaAssets)
+        ? transaction.objectStore(STORES.mediaAssets)
+        : database.createObjectStore(STORES.mediaAssets, { keyPath: 'id' })
+      if (!mediaAssets.indexNames.contains('filename')) mediaAssets.createIndex('filename', 'filename', { unique: false })
+
+      if (!database.objectStoreNames.contains(STORES.testCards)) {
+        database.createObjectStore(STORES.testCards, { keyPath: 'id' })
+      }
+      if (!database.objectStoreNames.contains(STORES.testReviewEvents)) {
+        database.createObjectStore(STORES.testReviewEvents, { keyPath: 'eventId' })
+      }
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => {

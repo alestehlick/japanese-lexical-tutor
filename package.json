@@ -1,7 +1,7 @@
 {
   "name": "japanese-lexical-tutor",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "packageManager": "pnpm@11.19.0",
   "type": "module",
   "engines": {
@@ -14,20 +14,25 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:apkg": "node scripts/test-apkg.mjs",
     "import-data": "node scripts/import-lexemes.mjs",
     "recover-media": "node scripts/recover-apkg-media.mjs"
   },
   "dependencies": {
+    "fzstd": "0.1.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "sql.js": "1.14.2",
     "ts-fsrs": "5.4.1",
     "workbox-window": "7.4.1"
   },
   "devDependencies": {
+    "@bokuweb/zstd-wasm": "0.0.27",
     "@eslint/js": "10.0.1",
     "@types/node": "26.2.0",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
+    "@types/sql.js": "^1.4.11",
     "@vitejs/plugin-react": "6.0.5",
     "eslint": "10.8.1",
     "eslint-plugin-react-hooks": "7.1.1",

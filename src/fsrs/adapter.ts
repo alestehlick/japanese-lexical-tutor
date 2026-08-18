@@ -28,10 +28,17 @@ const ratingValues: Record<ManualRating, Grade> = {
   Easy: Rating.Easy,
 }
 
-function scheduler(requestedRetention: number) {
+export interface SchedulerOptions {
+  enableFuzz?: boolean
+  weights?: number[]
+}
+
+function scheduler(requestedRetention: number, options: SchedulerOptions = {}) {
   return fsrs({
     ...FSRS_CONFIGURATION,
+    enable_fuzz: options.enableFuzz ?? FSRS_CONFIGURATION.enable_fuzz,
     request_retention: requestedRetention,
+    ...(options.weights ? { w: options.weights } : {}),
     learning_steps: [...FSRS_CONFIGURATION.learning_steps],
     relearning_steps: [...FSRS_CONFIGURATION.relearning_steps],
   })
@@ -77,8 +84,9 @@ export function previewReview(
   state: FsrsStateRecord,
   reviewedAt: Date,
   requestedRetention: number,
+  options: SchedulerOptions = {},
 ): ReviewPreview {
-  const preview = scheduler(requestedRetention).repeat(
+  const preview = scheduler(requestedRetention, options).repeat(
     deserializeCard(state.card),
     reviewedAt,
   )
@@ -105,8 +113,9 @@ export function applyReview(
   rating: ManualRating,
   reviewedAt: Date,
   requestedRetention: number,
+  options: SchedulerOptions = {},
 ): FsrsStateRecord {
-  const result = scheduler(requestedRetention).next(
+  const result = scheduler(requestedRetention, options).next(
     deserializeCard(state.card),
     reviewedAt,
     ratingValues[rating],

@@ -1,56 +1,31 @@
 # Japanese Lexical Tutor
 
-Phase 1 is a static, offline-first Japanese lexical tutor built from the authoritative Vocabulary Japanese Source v2.3 release. The stored learning object is a lexeme with independent ability and FSRS state for each retrieval direction—not a global-strength flashcard.
+Revision 2 is an offline-first, browser-local Japanese lexical tutor with an Anki-shaped collection foundation: Note Type → Note → Card. It can import modern and legacy APKG files without uploading learner data, preserve authoring source and Anki identities, manage media in IndexedDB, and study independently scheduled retrieval directions with FSRS.
 
-The installation begins in an explicitly `unmigrated` state. It contains no fabricated Anki review history. **Do not permanently abandon the live Anki deck until a migration of the personal collection has been validated.** See [Anki migration](docs/ANKI_MIGRATION.md).
+The bundled Vocabulary Japanese v2.3 content is a default collection, not a hard-coded runtime schema. Its 500 notes generate 918 cards across Print → Sound, Listening → Lexeme, and Anchored Production roles. Arbitrary note types, fields, templates, decks, tags, and notes can be imported or authored.
 
-## Implemented Phase 1 surface
+The bundled release APKG contains no personal review history. The default installation is therefore deliberately `unmigrated`: permanent Study is locked, while disposable Test mode is available. A package enters `live` only when its stored review history, per-card memory state, desired retention, and compatible FSRS parameters pass validation. See [Anki migration](docs/ANKI_MIGRATION.md).
 
-- 500 Print → Sound abilities
-- 243 initial Listening → Lexeme abilities: 229 word and 14 phrase
-- 175 initial Anchored Production abilities
-- independent scheduler state and immutable review history per ability
-- first-kana Print → Sound hint with assisted-retrieval logging
-- idempotent manual activation of eligible adaptive listening, first due after 15 minutes
-- source-faithful typed-answer comparison with kana/IME handling
-- bracket-furigana tap interaction and Shirakawa double-tap lookup
-- canonical audio recovery with explicit, non-fatal missing-audio states and no TTS fallback
-- IndexedDB learner state, versioned backup export/import, safety export before import, and schema migration records
-- installable GitHub Pages PWA with offline precaching
+## Implemented surface
 
-The home screen is intentionally sparse. Settings and data controls are visually subordinate to Study.
+- modern `collection.anki21b` APKG import (zstd collection, protobuf media map, compressed media members)
+- legacy `collection.anki21` and `collection.anki2` import
+- preservation of note/card IDs, GUIDs, raw fields/HTML, tags, templates, CSS, deck state, suspension, flags, due state, repetitions/lapses, FSRS memory data, and ordered review logs
+- local Note Type manager, note editor, Browse, template preview, suspend/bury/forget operations
+- sandboxed template JavaScript with a narrow postMessage bridge and no parent origin access
+- deterministic card generation with independent card schedules
+- IndexedDB media library, multi-file/ZIP audio import, automatic and manual matching, SHA-256 checks, and `blocked_missing_media`
+- idempotent Listening activation at +15 minutes with explicit backlog priority
+- versioned full-collection ZIP backup/restore, including authoring data, schedules, history, migrations, and media bytes
+- installable GitHub Pages PWA with explicit audio failure/replay handling
 
-## Canonical source and reproducible import
+The exact supported/partial/unsupported boundary is documented in [Anki compatibility](docs/ANKI_COMPATIBILITY.md).
 
-The generated application data is [src/data/lexemes.json](src/data/lexemes.json). It retains every field from `release/Japanese_Frequency_001-500_v2_3.tsv` without lexical normalization. [src/data/provenance.json](src/data/provenance.json) records the source SHA-256, field list, and invariant counts.
+## Scheduling
 
-To regenerate it from the unpacked v2.3 source:
+`ts-fsrs` 5.4.1 (FSRS-6) is pinned. Production scheduling enables interval fuzz, uses a 0.90 fallback requested retention, 36,500-day maximum interval, 1m/10m learning steps, and a 10m relearning step. Imported card retention, deck retention, and compatible 17/19/21-element Anki FSRS parameter vectors take precedence when present. Automated tests explicitly disable fuzz where exact repeatability is required.
 
-```text
-pnpm import-data -- --source /path/to/Vocabulary_Japanese_Source_v2_3_2026-08-12
-```
-
-The release APKG contains 153 recoverable assets, including the background artwork. The source itself lists 362 required audio files as missing. Recover and integrity-check the embedded assets with:
-
-```text
-pnpm recover-media -- --apkg /path/to/Japanese_Frequency_001-500_v2_3.apkg
-```
-
-No substitute pronunciation is generated.
-
-## Scheduling kernel
-
-- package: `ts-fsrs` **5.4.1**, pinned exactly
-- model reported by the package: **FSRS-6.0**
-- requested retention: **0.90**
-- maximum interval: **36,500 days**
-- short-term scheduling: enabled
-- learning steps: **1 minute, 10 minutes**
-- relearning step: **10 minutes**
-- fuzz: disabled (the package default) for deterministic state and preview consistency
-- weights: the package's FSRS-6 default 21-parameter vector; not overridden
-
-All four button intervals come from `ts-fsrs.repeat()`. The selected outcome is applied through `ts-fsrs.next()` using the same review timestamp, and the two results are checked for equality before persistence.
+Imported due and memory state are not changed until the learner grades that card in the web reviewer. Every card—including sibling directions from one note—owns its own scheduler state.
 
 ## Local development
 
@@ -70,16 +45,23 @@ pnpm test
 pnpm build
 ```
 
-The Vite production base is `/japanese-lexical-tutor/`. Pushes to `main` run the full quality gate and deploy `dist/` with GitHub Pages Actions.
+Run the real-package integration check without committing the package:
 
-## Privacy and learner data
+```text
+pnpm test:apkg -- --file /path/to/deck.apkg
+```
 
-Canonical lexical assets are public. Personal ability states, FSRS states, activations, review events, settings, and migration metadata exist only in the browser's IndexedDB unless the learner explicitly downloads a backup. No personal review history belongs in the repository or Pages build.
+The same command accepts the supplied source ZIP and discovers its nested APKG. The Vite production base is `/japanese-lexical-tutor/`; pushes to `main` deploy `dist/` through GitHub Pages Actions.
+
+## Privacy
+
+Personal packages, notes, media, schedules, review history, and backups remain in the browser unless the learner explicitly downloads a backup. APKG parsing is local. No personal APKG or learner history is part of the repository or Pages build.
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Data model](docs/DATA_MODEL.md)
+- [Anki compatibility](docs/ANKI_COMPATIBILITY.md)
+- [Anki migration and fidelity gates](docs/ANKI_MIGRATION.md)
 - [Evidence policy](docs/EVIDENCE_POLICY.md)
-- [Anki migration boundary](docs/ANKI_MIGRATION.md)
 - [Roadmap](docs/ROADMAP.md)

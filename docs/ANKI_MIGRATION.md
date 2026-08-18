@@ -1,57 +1,32 @@
-# Live Anki migration boundary
+# Anki migration and scheduling fidelity
 
-The canonical v2.3 APKG is a release source with zero personal review history. The web installation is therefore marked `unmigrated`. Fresh FSRS cards are suitable for testing the application, but they are not a truthful replacement for mature live scheduling state.
+The importer preserves Anki collection state, but preservation and a faithful live scheduling migration are different claims.
 
-**Do not permanently abandon the live Anki deck until a live-collection migration has been validated.**
+## Installation modes
 
-## Data required from the live collection
+- `unmigrated`: authoring/import/browse/backup are available; permanent Study is locked.
+- `test`: cards and review events are copied to isolated disposable stores. Leaving Test deletes them.
+- `live`: permanent review history is enabled only after the exact validation gate passes. It cannot be selected manually.
 
-A lossless migration stage needs an export from the actual Anki profile, normally the relevant records from `collection.anki2` plus collection/deck configuration:
+The bundled Vocabulary Japanese v2.3 APKG has 500 notes, 918 cards, 153 media files, and zero review-log rows. It is a faithful content source but not a faithful replacement for a mature personal Anki schedule, so it remains `unmigrated`.
 
-- notes: note ID, model ID, field values, tags, modification time, and `StableID`;
-- cards: card ID, note ID, template ordinal, deck ID, queue/type, due, interval, factor, repetitions, lapses, remaining steps, flags, and modification time;
-- revlog: review ID/time, card ID, ease/rating, interval before/after where available, last interval, factor, taken time, and review type;
-- FSRS configuration: desired retention, parameters/weights, rescheduling setting, learning/relearning steps, and relevant deck-option history;
-- any Anki-native FSRS memory state fields available in the installed Anki version;
-- media availability for every mapped listening prompt.
+## Fidelity report
 
-The migration tool must be version-aware: Anki storage fields and FSRS capabilities vary across releases.
+Every APKG receives counts for decks, note types, notes, cards, reviews, media, suspended/new/learning/review cards, role assignments, reconstructed state, and inexact cards, plus warnings/errors. Scheduling is classified as:
 
-## Direction mapping
+- `exact`: ordered history exists; every non-new card has directly stored FSRS memory state, desired retention, and a compatible 17/19/21-element deck parameter vector;
+- `preserved_initial_state`: due/history data is preserved but exact continuation is not proven;
+- `approximate`: one or more mature cards lack representable memory state;
+- `absent`: no review history was included.
 
-`StableID` maps the note to one web lexeme. The canonical template ordinals map directions:
+Only `exact` can enter live mode. All classifications preserve imported raw scheduling values for audit. The importer does not fabricate history or reschedule mature cards to new.
 
-| Anki ordinal | Web ability |
-| --- | --- |
-| 0 | `print_to_sound` |
-| 1 | `listening_to_lexeme` |
-| 2 | `anchored_production` |
+## First web review
 
-The deterministic web key is `<StableID>:<ability_type>`. Mapping must reject missing or duplicate StableIDs rather than guess.
+Before the first web grade, the imported queue, due time, interval, repetitions/lapses, memory state, and other scheduling fields remain unchanged. At the first grade, the app constructs the compatible FSRS card, uses per-card or deck requested retention and imported deck weights when present, previews all outcomes, and persists the chosen native state with an immutable event.
 
-A listening prompt-mode change is material. Word and phrase review histories must not be combined merely because they share a StableID and ordinal. Dynamic listening activations need an explicit origin and first due date.
+## Operational safety
 
-## Migration interface
+Parsing and validation are local and non-mutating. Replacement begins with a downloadable full safety backup and then uses one IndexedDB transaction. Keep the original APKG and safety backup until due dates and representative mature cards have been compared with the live Anki profile.
 
-The future importer should produce a validated learner-state package at the persistence boundary—not write IndexedDB piecemeal from UI code. For each mapped ability it must provide:
-
-- current serialized FSRS card or enough ordered history to reconstruct it with the pinned scheduler;
-- immutable historical review events with provenance indicating `anki_import`;
-- source Anki card/note identifiers for audit;
-- mapping result and any exclusion/error reason.
-
-If direct state conversion is not exact, the importer should replay ordered review history through an explicitly selected compatible FSRS configuration and report the difference. It must not fabricate reviews, collapse directions, or label a lossy conversion complete.
-
-## Validation gates
-
-Before changing installation status from `unmigrated`:
-
-1. every imported card maps to exactly one StableID and direction;
-2. duplicate and orphan records are zero or explicitly resolved;
-3. review ordering and timestamps are preserved;
-4. sampled due dates, repetitions, lapses, states, and retrievability are compared with live Anki;
-5. mature items are demonstrably not reset to new;
-6. a pre-import tutor backup and the original Anki export are retained;
-7. rollback and repeat-import behavior are tested.
-
-Phase 1 intentionally stops at this boundary.
+Packages using unsupported scheduler/config encodings may still be imported for authoring and Test mode, but they will not pass the live gate. See [Anki compatibility](ANKI_COMPATIBILITY.md) for the format boundary.

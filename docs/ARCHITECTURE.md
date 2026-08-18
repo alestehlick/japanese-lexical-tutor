@@ -1,67 +1,40 @@
 # Architecture
 
-## Boundaries
+## Collection boundary
 
-The application has four deliberately narrow layers:
-
-1. **Canonical data**: a generated, immutable v2.3 lexical dataset seeded into IndexedDB.
-2. **Pedagogical selection**: ability initialization, due-ability queue selection, hint metadata, and manual dynamic listening activation.
-3. **Scheduling adapter**: the only module that calls `ts-fsrs`; it previews and applies ratings without UI knowledge.
-4. **Persistence and UI**: IndexedDB transactions store state and append events; React renders prompts and collects explicit learner actions.
-
-The UI does not modify FSRS mathematics. The scheduler does not decide which lexical direction should be trained.
-
-## Lexeme and ability identity
-
-`StableID` is the durable lexeme key. Ability identity is deterministic:
+The durable model is generic:
 
 ```text
-<StableID>:<ability_type>
+Deck
+Note Type → ordered Fields + ordered Card Templates + shared CSS
+Note      → arbitrary field values + tags + source identity
+Card      → Note + Template + Deck + independent scheduler/availability state
 ```
 
-Supported Phase 1 types are `print_to_sound`, `listening_to_lexeme`, and `anchored_production`. Every ability owns one independent serialized FSRS card. A rating in one direction cannot mutate its siblings.
+`StableID` and the Japanese learning roles are optional semantic annotations. They activate Vocabulary Japanese behaviors without becoming requirements for arbitrary note types.
 
-Adaptive listening uses the same deterministic identity. Activation is therefore idempotent even across two nearly simultaneous requests.
+The application separates five concerns: collection persistence and schema migration; APKG/backup decoding and validation; Anki-like template rendering inside an opaque-origin sandbox; due-card selection and explicit interventions; and FSRS preview/application plus immutable review events.
 
-## FSRS adapter
+## Import and replacement
 
-`src/fsrs/adapter.ts` pins the application contract to `ts-fsrs` 5.4.1, which reports `v5.4.1 using FSRS-6.0`.
+APKG ZIP, zstd, protobuf, and SQLite decoding all run in the browser. The importer creates an in-memory `CollectionSnapshot`, validates references, identities, field counts/order, due/scheduler state, review chronology, media hashes, and missing-media state, and produces a visible report. It never writes incrementally.
 
-Configuration:
+Commit starts by downloading a full safety backup, then clears and writes all collection stores in one IndexedDB transaction. A parse, validation, or transaction failure leaves the installed collection intact.
 
-| Setting | Value |
-| --- | --- |
-| Requested retention | 0.90 |
-| Maximum interval | 36,500 days |
-| Fuzz | false |
-| Short-term scheduling | true |
-| Learning steps | 1m, 10m |
-| Relearning steps | 10m |
-| Weights | package FSRS-6 defaults |
+## Template isolation
 
-The answer buttons use the actual `repeat()` preview. Grading uses `next()` with the same frozen scheduler review timestamp, and the application refuses persistence if the resulting card differs from the previewed card. The event still records presentation, reveal, and click/grade timestamps separately.
+Raw front/back HTML and shared CSS remain editable strings. Rendering supports ordinary fields, conditional/inverse blocks, `FrontSide`, special fields, `text:`, basic `type:`, and basic cloze substitution. Unsupported filters are visible rather than silently rewritten.
 
-## Queue behavior
+Each rendered card uses an iframe with `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` and no `allow-same-origin`. Its CSP blocks network connections and frames; media is resolved to Blob URLs. Imported JavaScript can manipulate its document but cannot read parent DOM or IndexedDB.
 
-The queue joins active abilities to their own FSRS due time. Due abilities are ordered by due time, with a narrow priority for a newly activated listening ability once its 15-minute first due time arrives. If unrelated due material exists, the queue avoids an immediate sibling of the last lexeme. It does not bury siblings to another day and never changes an FSRS due date.
+The injected bridge accepts only token-scoped template-ready, typed-answer, hint, audio, and error events. Grading, scheduler state, navigation, and IndexedDB remain app-owned.
 
-Missing-audio listening prompts can be skipped for the current in-memory session without altering scheduling state.
+## Queue and scheduler
 
-## Persistence and atomicity
+Cards are ordered by due time. There is no arbitrary Print/Listening/Production rotation. Immediate siblings are avoided when another due note exists. A manually activated Listening card receives an explicit +15-minute target and is promoted once due; one unrelated card can interpose to avoid an immediate sibling. Suspended, session-buried, and missing-media cards are non-actionable.
 
-IndexedDB schema version 1 separates canonical lexemes, ability records, FSRS states, review events, activations, settings, migration records, and metadata. A grade uses one read-write transaction across FSRS state and review events:
+FSRS remains the scheduling kernel. Production fuzz is enabled; deterministic tests inject `enableFuzz: false`. Imported due/memory state remains untouched before the first web grade. That grade transitions the card to native serialized `ts-fsrs` state using imported retention/weights when available.
 
-- verify the persisted pre-state still equals the presented pre-state;
-- update the ability's FSRS card;
-- append the immutable review event;
-- advance only after the transaction completes.
+## Offline deployment
 
-Another-tab changes or storage failures therefore leave the review on screen with an error.
-
-## Offline and static deployment
-
-Vite emits a project-subpath-safe bundle. `vite-plugin-pwa` generates a service worker that precaches application code, canonical data, artwork, and recovered media. IndexedDB holds private state. No server, account, API key, AI service, or personal data is required.
-
-## Extension seams
-
-`src/domain/future.ts` defines inactive Phase 1 contracts for `DiagnosticSignal`, `LearnerProfile`, `InterventionRequest`, `GeneratedExercise`, and `EvidenceRule`. Later diagnostic or exercise systems may consume immutable review events but must not become dependencies of the review/scheduling core.
+The main study path is compact; Browse, import, media, note editing, note types, backup, and settings are lazy chunks. The service worker precaches application assets, default collection data, media, SQLite WebAssembly, and PWA icons. Private state stays in IndexedDB; no server or account is required.

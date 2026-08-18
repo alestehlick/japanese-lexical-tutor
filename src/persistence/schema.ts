@@ -9,6 +9,13 @@ export const STORES = {
   settings: 'settings',
   migrations: 'migrations',
   metadata: 'metadata',
+  decks: 'decks',
+  noteTypes: 'noteTypes',
+  notes: 'notes',
+  cards: 'cards',
+  mediaAssets: 'mediaAssets',
+  testCards: 'testCards',
+  testReviewEvents: 'testReviewEvents',
 } as const
 
 export type StoreName = (typeof STORES)[keyof typeof STORES]
