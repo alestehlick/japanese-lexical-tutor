@@ -99,7 +99,11 @@ async function legacyDueStatePackage(): Promise<Uint8Array> {
   return zipSync({ 'collection.anki2': db.export() })
 }
 
-async function modernPackage(): Promise<Uint8Array> {
+async function modernPackage(options: {
+  parameterField?: 3 | 5 | 6 | 'default'
+  includeLastReviewTime?: boolean
+  includeLaterManualRevlog?: boolean
+} = {}): Promise<Uint8Array> {
   const SQL = await initSqlJs()
   const db = new SQL.Database()
   db.run('create table col (crt integer)')
@@ -115,8 +119,10 @@ async function modernPackage(): Promise<Uint8Array> {
   const ntConfig = concat(pVarint(1, 0), pVarint(2, 0), pString(3, '.card{}'))
   const template = concat(pString(1, '{{Front}} [sound:{{Audio}}]'), pString(2, '{{FrontSide}}'))
   const normalDeck = concat(pVarint(1, 1), pString(4, '<b>Deck</b>'), pFloat(10, 0.95))
-  const weights = Array.from({ length: 21 }, (_, index) => 0.2 + index / 10)
-  const deckConfig = concat(packedFloats(6, weights), pFloat(37, 0.9))
+  const parameterField = options.parameterField ?? 6
+  const parameterLength = parameterField === 3 ? 17 : parameterField === 5 ? 19 : 21
+  const weights = Array.from({ length: parameterLength }, (_, index) => 0.2 + index / 10)
+  const deckConfig = concat(parameterField === 'default' ? new Uint8Array() : packedFloats(parameterField, weights), pFloat(37, 0.9))
   db.run('insert into col values (?)', [1_700_000_000])
   db.run('insert into config values (?, ?, ?, ?)', ['schedVer', 0, 0, encoder.encode('2')])
   db.run('insert into config values (?, ?, ?, ?)', ['creationOffset', 0, 0, encoder.encode('0')])
@@ -128,9 +134,11 @@ async function modernPackage(): Promise<Uint8Array> {
   db.run('insert into deck_config values (?, ?)', [1, deckConfig])
   db.run('insert into decks values (?, ?, ?, ?, ?, ?)', [1, 'Default', 1, 0, new Uint8Array(), pBytes(1, normalDeck)])
   db.run('insert into notes values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [100, 'guid-modern', 10, 1, 0, ' tag ', `<i>日本語</i>\x1fclip.mp3`, '<i>日本語</i>', 1, 0, 'raw-note-data'])
-  db.run('insert into cards values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [200, 100, 1, 0, 1, 0, 2, -1, 10, 10, 2500, 3, 1, 0, 0, 0, 3, JSON.stringify({ s: 10, d: 5, dr: 0.9, lrt: 1_700_000_000 })])
+  const cardData = { s: 10, d: 5, dr: 0.9, ...(options.includeLastReviewTime === false ? {} : { lrt: 1_700_000_000 }) }
+  db.run('insert into cards values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [200, 100, 1, 0, 1, 0, 2, -1, 10, 10, 2500, 3, 1, 0, 0, 0, 3, JSON.stringify(cardData)])
   db.run('insert into revlog values (?, ?, ?, ?, ?, ?, ?, ?)', [1_700_000_000_000, 200, 2, 5, 2, 2400, 800, 1])
   db.run('insert into revlog values (?, ?, ?, ?, ?, ?, ?, ?)', [1_700_000_100_000, 200, 3, 10, 5, 2500, 1000, 1])
+  if (options.includeLaterManualRevlog) db.run('insert into revlog values (?, ?, ?, ?, ?, ?, ?, ?)', [1_700_000_200_000, 200, 0, 10, 10, 2500, 0, 4])
   const media = encoder.encode('audio')
   const manifest = pBytes(1, concat(pString(1, 'clip.mp3'), pVarint(2, media.length)))
   await initZstd()
@@ -299,6 +307,7 @@ describe('Anki package compatibility', () => {
     expect(result.report.schedulingFidelity).toBe('exact')
     expect(result.report.canEnterLive).toBe(true)
     expect(result.snapshot.decks[0]?.importedConfig?.fsrsParameters).toHaveLength(21)
+    expect(result.snapshot.decks[0]?.importedConfig?.fsrsParameterSource).toBe('fsrs6')
     expect(result.snapshot.decks[0]?.importedConfig?.desiredRetention).toBeCloseTo(0.95)
     expect(result.snapshot.cards[0]?.userSuspended).toBe(true)
     expect(result.snapshot.cards[0]?.flags).toBe(3)
@@ -311,9 +320,37 @@ describe('Anki package compatibility', () => {
     expect(new Uint8Array(await result.snapshot.media[0]!.blob.arrayBuffer())).toEqual(encoder.encode('audio'))
   })
 
+  it('accepts Anki default FSRS parameters and derives missing last-review time from rated scheduling history', async () => {
+    const result = await decodeAnkiPackage({
+      name: 'modern-default-fsrs.apkg',
+      bytes: await modernPackage({ parameterField: 'default', includeLastReviewTime: false, includeLaterManualRevlog: true }),
+    }, new Date('2026-08-18T00:00:00Z'))
+    const deck = result.snapshot.decks[0]!
+    const card = result.snapshot.cards[0]!
+    expect(deck.importedConfig?.fsrsParameters).toBeUndefined()
+    expect(deck.importedConfig?.fsrsParameterSource).toBe('anki_default')
+    expect(card.importedScheduling?.lastReviewTimeSeconds).toBe(1_700_000_100)
+    expect(card.importedScheduling?.lastReviewTimeSource).toBe('revlog')
+    expect(result.snapshot.reviewEvents.map((review) => review.source === 'anki_import' ? review.rating : null)).toEqual([2, 3, 0])
+    expect(result.report.invalidParameterCards).toBe(0)
+    expect(result.report.exactMatureCards).toBe(1)
+    expect(result.report.inexactCards).toBe(0)
+    expect(result.report.schedulingFidelity).toBe('exact')
+    expect(result.report.canEnterLive).toBe(true)
+  })
+
+  it('falls back to Anki FSRS-4 parameters when newer vectors are empty', async () => {
+    const result = await decodeAnkiPackage({ name: 'modern-fsrs4.apkg', bytes: await modernPackage({ parameterField: 3 }) }, new Date('2026-08-18T00:00:00Z'))
+    expect(result.snapshot.decks[0]?.importedConfig?.fsrsParameterSource).toBe('fsrs4')
+    expect(result.snapshot.decks[0]?.importedConfig?.fsrsParameters).toHaveLength(17)
+    expect(result.report.canEnterLive).toBe(true)
+  })
+
   it('preserves Anki queue-dependent due semantics, new ordering, and imported burial', async () => {
     const now = new Date('2026-08-18T00:00:00Z')
     const result = await decodeAnkiPackage({ name: 'due-states.apkg', bytes: await legacyDueStatePackage() }, now)
+    expect(result.report.learningCards).toBe(2)
+    expect(result.report.relearningCards).toBe(2)
     const byId = new Map(result.snapshot.cards.map((card) => [card.ankiId, card]))
     const suspendedReview = byId.get('201')!; const buriedReview = byId.get('202')!; const suspendedNew = byId.get('203')!; const learning = byId.get('204')!; const relearning = byId.get('205')!; const dayLearn = byId.get('206')!; const dayRelearn = byId.get('207')!
     const daysElapsed = Math.trunc((now.getTime() / 1000 - 1_700_000_000) / 86_400)
@@ -394,7 +431,12 @@ describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
           interpretedDue: card.dueAt, interval: card.importedScheduling?.intervalDays,
           reps: card.importedScheduling?.repetitions, lapses: card.importedScheduling?.lapses, memoryState: card.importedScheduling?.memoryState ?? null,
           desiredRetention: card.importedScheduling?.desiredRetention ?? deck?.importedConfig?.desiredRetention ?? null,
-          deckFsrsParameters: deck?.importedConfig?.fsrsParameters ? `${deck.importedConfig.fsrsParameters.length} finite=${deck.importedConfig.fsrsParameters.every(Number.isFinite)}` : 'missing',
+          deckFsrsParameters: deck?.importedConfig?.fsrsParameterSource === 'anki_default'
+            ? 'Anki default FSRS parameters'
+            : deck?.importedConfig?.fsrsParameters
+              ? `${deck.importedConfig.fsrsParameterSource ?? 'unspecified'} ${deck.importedConfig.fsrsParameters.length} finite=${deck.importedConfig.fsrsParameters.every(Number.isFinite)}`
+              : 'missing',
+          lastReviewTimeSource: card.importedScheduling?.lastReviewTimeSource ?? (card.importedScheduling?.lastReviewTimeSeconds ? 'card_data (legacy import)' : 'missing'),
           userSuspended: card.userSuspended, importedBuried: Boolean(card.importedBuried), sessionBuried: card.sessionBuried, appState: card.state, operationalStatus: cardOperationalStatus(card),
         }, null, 2))
       }

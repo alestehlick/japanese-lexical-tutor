@@ -8,6 +8,7 @@ export type LearningRole =
   | 'listening_to_lexeme'
   | 'anchored_production'
 export type CardState = 'new' | 'learning' | 'review' | 'relearning'
+export type FsrsParameterSource = 'fsrs6' | 'fsrs5' | 'fsrs4' | 'anki_default' | 'invalid'
 export type CardOperationalStatus =
   | 'active'
   | 'suspended_by_user'
@@ -32,6 +33,7 @@ export interface DeckRecord extends AnkiIdentity {
   importedConfig?: {
     desiredRetention?: number
     fsrsParameters?: number[]
+    fsrsParameterSource?: FsrsParameterSource
     raw?: unknown
   }
 }
@@ -114,6 +116,7 @@ export interface ImportedSchedulingState {
   desiredRetention?: number
   decay?: number
   lastReviewTimeSeconds?: number
+  lastReviewTimeSource?: 'card_data' | 'revlog'
   customData?: string
 }
 
@@ -154,7 +157,7 @@ export interface ImportedReviewRecord {
   stableId?: string
   learningRole?: LearningRole
   reviewedAt: string
-  rating: 1 | 2 | 3 | 4
+  rating: 0 | 1 | 2 | 3 | 4
   interval: number
   previousInterval: number
   easeFactorPermille: number

@@ -23,7 +23,7 @@ The exact supported/partial/unsupported boundary is documented in [Anki compatib
 
 ## Scheduling
 
-`ts-fsrs` 5.4.1 (FSRS-6) is pinned. Production scheduling enables interval fuzz, uses a 0.90 fallback requested retention, 36,500-day maximum interval, 1m/10m learning steps, and a 10m relearning step. Imported card retention, deck retention, and compatible 17/19/21-element Anki FSRS parameter vectors take precedence when present. Automated tests explicitly disable fuzz where exact repeatability is required.
+`ts-fsrs` 5.4.1 (FSRS-6) is pinned. Production scheduling enables interval fuzz, uses a 0.90 fallback requested retention, 36,500-day maximum interval, 1m/10m learning steps, and a 10m relearning step. Imported card retention, deck retention, and compatible Anki FSRS-4/5/6 parameter vectors take precedence when present. A modern Anki deck with all stored FSRS parameter vectors empty is treated as Anki's legitimate default-parameter state, so `ts-fsrs` uses its FSRS-6 defaults rather than receiving an invalid empty custom vector. Automated tests explicitly disable fuzz where exact repeatability is required.
 
 Imported due and memory state are not changed until the learner grades that card in the web reviewer. Every card—including sibling directions from one note—owns its own scheduler state.
 

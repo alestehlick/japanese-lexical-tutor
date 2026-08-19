@@ -26,7 +26,7 @@
 | Flags | ✓ |  |  | Imported and editable |
 | Deck assignment | ✓ |  |  | Preserved and editable per card/note authoring flow |
 | Review logs | ✓ |  |  | Imported/native provenance is distinct; raw Anki row values retained |
-| FSRS state |  | ✓ |  | Direct memory state, card/deck desired retention (including modern per-deck override), and compatible weights supported; unsupported/absent state cannot pass live gate |
+| FSRS state |  | ✓ |  | Direct memory state, card/deck desired retention (including modern per-deck override), Anki's default FSRS parameters, and compatible FSRS-4/5/6 weight vectors are supported; unsupported/invalid state cannot pass live gate |
 | Template preview | ✓ |  |  | Uses actual note fields, CSS, media, and the same sandbox renderer |
 | Browser front/back templates | ✓ |  |  | Preserved as authoring source; study uses normal front/back templates |
 | External links |  | ✓ |  | HTTPS clicks are parent-mediated and protocol-validated; device popup behavior still requires Safari confirmation |
