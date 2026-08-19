@@ -135,6 +135,7 @@ export function buildSandboxDocument(options: {
   css: string
   bridgeToken: string
   mediaPayloads: Map<string, { mimeType: string; base64: string }>
+  suppressProgrammaticAudio?: boolean
 }): string {
   let html = options.html
   const mediaEntries = [...options.mediaPayloads.entries()].map(([filename, payload], index) => ({
@@ -187,8 +188,20 @@ export function buildSandboxDocument(options: {
   const channel = ${JSON.stringify(TEMPLATE_BRIDGE_CHANNEL)};
   const token = ${JSON.stringify(options.bridgeToken)};
   const send = (type, detail = {}) => parent.postMessage({ channel, token, type, detail }, '*');
+  const suppressProgrammaticAudio = ${JSON.stringify(Boolean(options.suppressProgrammaticAudio))};
+  let mediaGestureUntil = 0;
+  let replayRequested = false;
+  const markMediaGesture = () => { mediaGestureUntil = Date.now() + 1500; };
+  addEventListener('pointerdown', markMediaGesture, true);
+  addEventListener('touchstart', markMediaGesture, { capture: true, passive: true });
+  addEventListener('click', markMediaGesture, true);
   const nativePlay = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function() {
+    const userRequested = replayRequested || Date.now() <= mediaGestureUntil;
+    replayRequested = false;
+    // The parent reviewer owns answer-side autoplay. Suppress delayed template
+    // autoplay there, while preserving explicit replay clicks inside templates.
+    if (suppressProgrammaticAudio && !userRequested) return Promise.resolve();
     const result = nativePlay.call(this);
     if (result && typeof result.catch === 'function') {
       result.catch(error => send('audio-error', { src: this.currentSrc || this.src || '', message: String(error?.message || error) }));
@@ -199,7 +212,7 @@ export function buildSandboxDocument(options: {
     const data = event.data || {};
     if (data.channel !== channel || data.token !== token || data.type !== 'replay-audio') return;
     const audio = document.querySelector('audio');
-    if (audio) { audio.currentTime = 0; audio.play(); }
+    if (audio) { replayRequested = true; audio.currentTime = 0; audio.play(); }
   });
   addEventListener('error', event => send('template-error', { message: event.message || 'Template error' }));
   addEventListener('unhandledrejection', event => send('template-error', { message: String(event.reason || 'Template rejection') }));

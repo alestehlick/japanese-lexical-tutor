@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { applyMediaAvailability, matchMediaFiles, replayMediaCandidates } from '../collection/media'
+import { applyMediaAvailability, matchMediaFiles, replayMediaCandidates, templateMediaCandidates } from '../collection/media'
 import { reconcileGeneratedCards } from '../collection/generation'
 import { cardOperationalStatus, normalizeCardState } from '../collection/cardState'
 import { buildSandboxDocument, templateHasFirstKanaHint } from '../collection/template'
@@ -175,12 +175,16 @@ describe('Anki scheduling boundary invariants', () => {
     expect(selected.card?.id).toBe('pos-3')
   })
 
-  it('keeps front-side replay restricted to prompt audio', () => {
+  it('keeps front-side replay and template loading restricted to prompt audio', () => {
     const type = noteType(); const value = note()
-    const listening = applyMediaAvailability({ cards: cards(type, value), notes: [value], noteTypes: [type], assets: [] }).find((card) => card.learningRole === 'listening_to_lexeme')!
+    const evaluated = applyMediaAvailability({ cards: cards(type, value), notes: [value], noteTypes: [type], assets: [] })
+    const listening = evaluated.find((card) => card.learningRole === 'listening_to_lexeme')!
+    const production = evaluated.find((card) => card.learningRole === 'anchored_production')!
     expect(replayMediaCandidates(listening, 'front')).toEqual(['listen.mp3'])
     expect(replayMediaCandidates(listening, 'back')).toContain('word.mp3')
     expect(replayMediaCandidates(listening, 'front')).not.toContain('word.mp3')
+    expect(templateMediaCandidates(production, 'front', '<div>prompt</div>')).not.toContain('word.mp3')
+    expect(templateMediaCandidates(production, 'back', '<div>answer</div>')).toContain('word.mp3')
   })
 
   it('upgrades legacy imported burial into a durable imported-burial overlay', () => {
@@ -408,8 +412,10 @@ describe('validation and sandbox hardening', () => {
     expect(templateHasFirstKanaHint(withHint)).toBe(true)
     expect(templateHasFirstKanaHint(noteType().templates[0]!)).toBe(false)
     const sandbox = buildSandboxDocument({ html: '<a href="https://example.com">open</a>', css: '', bridgeToken: 'x', mediaPayloads: new Map() })
+    const backSandbox = buildSandboxDocument({ html: '<audio></audio>', css: '', bridgeToken: 'x', mediaPayloads: new Map(), suppressProgrammaticAudio: true })
     expect(sandbox).toContain("send('external-link'")
     expect(sandbox).not.toContain('allow-popups')
     expect(sandbox).toContain("connect-src 'none'")
+    expect(backSandbox).toContain('const suppressProgrammaticAudio = true')
   })
 })

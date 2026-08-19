@@ -72,6 +72,21 @@ export function replayMediaCandidates(card: CardRecord, side: 'front' | 'back'):
   return card.supplementaryMedia.length ? [...card.supplementaryMedia] : [...card.promptRequiredMedia]
 }
 
+/**
+ * Media that must be embedded into a rendered template side. Direct template
+ * references always win; declared prompt/supplementary media is otherwise
+ * loaded only on the side that can actually use it. This keeps Print and
+ * Production fronts from waiting on answer-only audio before they can render.
+ */
+export function templateMediaCandidates(card: CardRecord, side: 'front' | 'back', renderedHtml: string): string[] {
+  const candidates = new Set(extractMediaFilenames(renderedHtml))
+  const declared = side === 'front'
+    ? card.promptRequiredMedia
+    : card.supplementaryMedia.length ? card.supplementaryMedia : card.promptRequiredMedia
+  for (const filename of declared) candidates.add(filename)
+  return [...candidates]
+}
+
 export interface MediaMatchReport {
   assets: MediaAssetRecord[]
   exact: number

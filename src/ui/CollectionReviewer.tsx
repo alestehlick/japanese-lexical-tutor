@@ -80,13 +80,25 @@ export function CollectionReviewer(props: {
   function handleTemplateEvent(event: TemplateEvent) {
     if (event.type === 'typed-answer-changed') setTyped(String(event.detail.value ?? ''))
     if (event.type === 'hint-used') setHints((current) => [...current, { type: String(event.detail.hint ?? 'template_hint'), at: new Date().toISOString() }])
-    if (event.type === 'audio-played') { setAudioFailure(''); setPromptAudioPlayed(true) }
-    if (event.type === 'audio-error') setAudioFailure(String(event.detail.message ?? 'Audio playback was blocked.'))
+    if (event.type === 'audio-played') {
+      setAudioFailure('')
+      if (!revealed) setPromptAudioPlayed(true)
+    }
+    // Front-side audio is part of a Listening retrieval and must be surfaced if
+    // blocked. Back-side playback is owned by the parent reviewer so delayed
+    // template autoplay failures are intentionally ignored.
+    if (event.type === 'audio-error' && !revealed) setAudioFailure(String(event.detail.message ?? 'Audio playback was blocked.'))
     if (event.type === 'template-error') setTemplateError(String(event.detail.message ?? 'Template error'))
   }
 
   function reveal() {
     const now = new Date()
+    setAudioFailure('')
+    // Start answer audio while the Show Answer click still owns transient user
+    // activation. Waiting for the back iframe to mount would lose that gesture
+    // and browsers would reject its delayed autoplay. Missing answer audio is
+    // supplementary and therefore does not block revealing the answer.
+    if (props.card.supplementaryMedia.length > 0) void playAppAudio('back', false)
     setRevealedAt(now)
     setRevealed(true)
   }
@@ -97,16 +109,15 @@ export function CollectionReviewer(props: {
     setHints((current) => [...current, { type: 'first_kana', at: new Date().toISOString() }])
   }
 
-  async function replayAudio() {
-    const replayingPrompt = !revealed
-    const candidates = replayMediaCandidates(props.card, replayingPrompt ? 'front' : 'back')
+  async function playAppAudio(side: 'front' | 'back', reportMissing = true) {
+    const candidates = replayMediaCandidates(props.card, side)
     const required = new Set(candidates.map((filename) => filename.toLowerCase()))
     const asset = props.media.find((candidate) => required.has(candidate.filename.toLowerCase()) && (candidate.mimeType.startsWith('audio/') || isAudioFilename(candidate.filename)))
     if (!asset) {
-      setAudioFailure(replayingPrompt
+      if (reportMissing) setAudioFailure(side === 'front'
         ? 'The prompt audio file is not available in the local media library.'
         : 'The answer audio file is not available in the local media library.')
-      return
+      return false
     }
     appAudio.current?.element.pause()
     if (appAudio.current) URL.revokeObjectURL(appAudio.current.url)
@@ -116,16 +127,23 @@ export function CollectionReviewer(props: {
     element.setAttribute('playsinline', '')
     appAudio.current = { element, url }
     element.addEventListener('playing', () => setAudioFailure(''), { once: true })
-    if (replayingPrompt) element.addEventListener('playing', () => setPromptAudioPlayed(true), { once: true })
+    if (side === 'front') element.addEventListener('playing', () => setPromptAudioPlayed(true), { once: true })
     element.addEventListener('ended', () => {
       URL.revokeObjectURL(url)
       if (appAudio.current?.url === url) appAudio.current = null
     }, { once: true })
     try {
       await element.play()
-    } catch (error) {
-      setAudioFailure(error instanceof Error ? error.message : 'Audio replay was blocked by the browser.')
+      return true
+    } catch {
+      if (side === 'front') setAudioFailure('Prompt audio was blocked. Tap Replay audio.')
+      else setAudioFailure('Answer audio was blocked. Tap Replay audio.')
+      return false
     }
+  }
+
+  async function replayAudio() {
+    await playAppAudio(revealed ? 'back' : 'front', true)
   }
 
   async function grade(rating: ManualRating) {
