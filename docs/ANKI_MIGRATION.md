@@ -14,7 +14,7 @@ The bundled Vocabulary Japanese v2.3 APKG has 500 notes, 918 cards, 153 media fi
 
 Every APKG receives counts for decks, note types, notes, cards, reviews, media, suspended/new/learning/review cards, role assignments, reconstructed state, and inexact cards, plus warnings/errors. Scheduling is classified as:
 
-- `exact`: ordered history exists; every imported card has representable Anki queue/due semantics, and every mature card additionally has finite/range-valid stability and difficulty, sensible last-review state, non-negative counters/interval, accepted retention, and a finite 17/19/21-element deck parameter vector. Filtered-deck cards cannot pass this gate because filtered-deck scheduling is not reproduced;
+- `exact`: ordered history exists; every imported card has representable Anki queue/due semantics and a valid retention/FSRS configuration. Modern decks may use Anki's legitimate default-parameter state (all FSRS parameter vectors empty), or a compatible FSRS-4/5/6 vector. Every mature card additionally has finite/range-valid stability and difficulty, a sensible last-review timestamp (taken from card data when present, otherwise recovered from the latest scheduling-affecting revlog entry), and non-negative counters/interval. Filtered-deck cards cannot pass this gate because filtered-deck scheduling is not reproduced;
 - `preserved_initial_state`: due/history data is preserved but exact continuation is not proven;
 - `approximate`: one or more mature cards lack representable memory state;
 - `absent`: no review history was included.

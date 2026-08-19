@@ -441,11 +441,13 @@ export async function commitCardReview(cardBefore: CardRecord, cardAfter: CardRe
   const stores = mode === 'live' ? [cardStore, eventStore, STORES.metadata] : [cardStore, eventStore]
   const transaction = database.transaction(stores, 'readwrite')
   const current = await requestResult(transaction.objectStore(cardStore).get(cardBefore.id)) as CardRecord | undefined
-  if (!current || JSON.stringify(current) !== JSON.stringify(cardBefore)) {
+  const currentNormalized = current ? normalizeCardState(current) : undefined
+  const expectedBefore = normalizeCardState(cardBefore)
+  if (!currentNormalized || JSON.stringify(currentNormalized) !== JSON.stringify(expectedBefore)) {
     transaction.abort()
     throw new Error('Card state changed in another tab; the review was not saved.')
   }
-  transaction.objectStore(cardStore).put(cardAfter)
+  transaction.objectStore(cardStore).put(normalizeCardState(cardAfter))
   transaction.objectStore(eventStore).add(event)
   if (mode === 'live') {
     const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata

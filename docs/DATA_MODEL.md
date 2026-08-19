@@ -31,7 +31,7 @@ Normal edits preserve schedules by durable identity. Materially changing what an
 
 ## Scheduling and review history
 
-An imported card retains queue/type, raw due value, interval, ease, repetitions, lapses, remaining steps, original deck/due, flags, raw card data, memory stability/difficulty, desired retention, decay, last-review time, and custom data when present. Native FSRS state is added only after a web review.
+An imported card retains queue/type, raw due value, interval, ease, repetitions, lapses, remaining steps, original deck/due, flags, raw card data, memory stability/difficulty, desired retention, decay, last-review time, and custom data when present. If an older/current package has valid FSRS memory state but omits card-data `lrt`, the effective last-review time is recovered from the latest rated revlog entry that affects scheduling; manual/reschedule and non-rescheduling cram rows are not treated as reviews. Native FSRS state is added only after a web review.
 
 Anki `queue` determines the storage meaning of `due`: new-card position for queue 0, Unix timestamp for queue 1, and scheduler-day number for queues 2/3. Card `type` is used with the queue to validate the state, and negative queues retain the underlying semantics inferred from type/due while suspension or imported burial remains an overlay. The raw due/effective due and scheduler timing metadata are retained until the first native review; new-card positions are kept as positions rather than fabricated timestamps. Filtered-deck `odid`/`odue` is retained but blocks exact live migration.
 

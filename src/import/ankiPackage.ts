@@ -24,6 +24,7 @@ import type {
   CollectionSnapshot,
   DeckRecord,
   FieldDefinition,
+  FsrsParameterSource,
   ImportValidationReport,
   LearningRole,
   MediaAssetRecord,
@@ -215,6 +216,7 @@ function modernDecks(database: Database): DeckRecord[] {
     const desiredRetentionOverride = normal ? protoFloat32(normal, 10) : undefined
     const configBytes = configId ? configs.get(configId) : undefined
     const config = configBytes ? decodeProto(configBytes) : undefined
+    const fsrsConfig = config ? modernFsrsParameters(config) : undefined
     return {
       id: appId('deck', text(row.id)),
       ankiId: text(row.id),
@@ -226,11 +228,32 @@ function modernDecks(database: Database): DeckRecord[] {
       rawKindBase64: bytesToBase64(kindBytes),
       importedConfig: config ? {
         desiredRetention: desiredRetentionOverride ?? protoFloat32(config, 37),
-        fsrsParameters: protoPackedFloat32(config, 6).length ? protoPackedFloat32(config, 6) : protoPackedFloat32(config, 5),
-        raw: { configId, desiredRetentionOverride, base64: bytesToBase64(configBytes!) },
+        fsrsParameters: fsrsConfig?.parameters,
+        fsrsParameterSource: fsrsConfig?.source,
+        raw: { configId, desiredRetentionOverride, fsrsParameterSource: fsrsConfig?.source, base64: bytesToBase64(configBytes!) },
       } : undefined,
     }
   })
+}
+
+function modernFsrsParameters(config: ReturnType<typeof decodeProto>): { parameters?: number[]; source: FsrsParameterSource } {
+  const fields: Array<{ field: number; source: FsrsParameterSource }> = [
+    { field: 6, source: 'fsrs6' },
+    { field: 5, source: 'fsrs5' },
+    { field: 3, source: 'fsrs4' },
+  ]
+  for (const candidate of fields) {
+    const raw = config.get(candidate.field) ?? []
+    if (raw.some((value) => !(value instanceof Uint8Array) || value.byteLength % 4 !== 0)) {
+      return { source: 'invalid' }
+    }
+    const parameters = protoPackedFloat32(config, candidate.field)
+    if (parameters.length) return { parameters, source: candidate.source }
+  }
+  // Anki intentionally permits all parameter vectors to be empty. In that
+  // state FSRS is constructed with an empty parameter slice, which means the
+  // library's current default FSRS parameters are used.
+  return { source: 'anki_default' }
 }
 
 interface LegacyDeck { id?: number; name?: string; desc?: string; mod?: number; usn?: number }
@@ -326,7 +349,7 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
     }
   })
   const noteByAnkiId = new Map(notes.map((note) => [note.ankiId!, note]))
-  const cards = rows(database, 'select * from cards order by id').map((row): CardRecord => {
+  let cards = rows(database, 'select * from cards order by id').map((row): CardRecord => {
     const note = noteByAnkiId.get(text(row.nid))
     if (!note) throw new Error(`Card ${text(row.id)} references missing note ${text(row.nid)}.`)
     const noteType = noteTypes.find((candidate) => candidate.id === note.noteTypeId)!
@@ -387,6 +410,7 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
         desiredRetention: typeof data.dr === 'number' ? data.dr : undefined,
         decay: typeof data.decay === 'number' ? data.decay : undefined,
         lastReviewTimeSeconds: typeof data.lrt === 'number' ? data.lrt : undefined,
+        lastReviewTimeSource: typeof data.lrt === 'number' ? 'card_data' : undefined,
         customData: typeof data.cd === 'string' ? data.cd : undefined,
       },
       fsrsState: type === 0 ? createSchedulerState(id, due.dueAt).card : undefined,
@@ -398,7 +422,31 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
     }
   })
   const cardByAnkiId = new Map(cards.map((card) => [card.ankiId!, card]))
-  const reviews = rows(database, 'select * from revlog order by id').map((row): CollectionReviewRecord => {
+  const reviewRows = rows(database, 'select * from revlog order by id')
+  const latestSchedulingReviewSeconds = new Map<string, number>()
+  for (const row of reviewRows) {
+    const ease = number(row.ease)
+    const reviewKind = number(row.type)
+    const easeFactor = number(row.factor)
+    // Mirrors Anki's RevlogEntry::has_rating_and_affects_scheduling(): manual
+    // rows have ease=0, while filtered/cram rows with factor=0 do not alter the
+    // normal scheduler. The remaining rated entries are valid last-review
+    // evidence when older card.data does not contain `lrt`.
+    if (ease > 0 && !(reviewKind === 3 && easeFactor === 0)) {
+      latestSchedulingReviewSeconds.set(text(row.cid), number(row.id) / 1000)
+    }
+  }
+  cards = cards.map((card) => {
+    const imported = card.importedScheduling
+    if (!imported || imported.lastReviewTimeSeconds || card.state === 'new') return card
+    const lastReviewTimeSeconds = card.ankiId ? latestSchedulingReviewSeconds.get(card.ankiId) : undefined
+    if (!lastReviewTimeSeconds) return card
+    return {
+      ...card,
+      importedScheduling: { ...imported, lastReviewTimeSeconds, lastReviewTimeSource: 'revlog' },
+    }
+  })
+  const reviews = reviewRows.map((row): CollectionReviewRecord => {
     const card = cardByAnkiId.get(text(row.cid))
     if (!card) throw new Error(`Review ${text(row.id)} references missing card ${text(row.cid)}.`)
     const note = notes.find((candidate) => candidate.id === card.noteId)!
@@ -411,7 +459,7 @@ function importNotesAndCards(database: Database, noteTypes: NoteTypeRecord[], de
       stableId: note.stableId,
       learningRole: card.learningRole,
       reviewedAt: new Date(number(row.id)).toISOString(),
-      rating: Math.min(4, Math.max(1, number(row.ease))) as 1 | 2 | 3 | 4,
+      rating: Math.min(4, Math.max(0, number(row.ease))) as 0 | 1 | 2 | 3 | 4,
       interval: number(row.ivl),
       previousInterval: number(row.lastIvl),
       easeFactorPermille: number(row.factor),
@@ -462,6 +510,13 @@ export function importedCardExactness(card: CardRecord, deck: DeckRecord | undef
   if (!imported) return { exact: false, missingMemory: card.state !== 'new', invalidParameters: card.state !== 'new' }
   const dueExact = imported.dueInterpretationExact === true
   const dueShapeValid = Number.isFinite(Date.parse(card.dueAt)) && card.dueSort === Date.parse(card.dueAt)
+  const retention = imported.desiredRetention ?? deck?.importedConfig?.desiredRetention
+  const weights = deck?.importedConfig?.fsrsParameters
+  const parameterSource = deck?.importedConfig?.fsrsParameterSource
+  const usesAnkiDefaults = parameterSource === 'anki_default' && weights === undefined
+  const hasSupportedCustomParameters = Boolean(weights && [17, 19, 21].includes(weights.length) && weights.every((value) => Number.isFinite(value)))
+  const invalidParameters = parameterSource === 'invalid' || (!usesAnkiDefaults && !hasSupportedCustomParameters)
+  const retentionValid = Number.isFinite(retention) && retention! >= 0.75 && retention! <= 0.99
   if (card.state === 'new') {
     const exact = dueExact
       && imported.dueKind === 'new_position'
@@ -469,14 +524,13 @@ export function importedCardExactness(card: CardRecord, deck: DeckRecord | undef
       && imported.newPosition! >= 0
       && Number.isInteger(imported.repetitions) && imported.repetitions >= 0
       && Number.isInteger(imported.lapses) && imported.lapses >= 0
+      && retentionValid
+      && !invalidParameters
       && dueShapeValid
-    return { exact, missingMemory: false, invalidParameters: false }
+    return { exact, missingMemory: false, invalidParameters }
   }
   const memory = imported.memoryState
-  const retention = imported.desiredRetention ?? deck?.importedConfig?.desiredRetention
-  const weights = deck?.importedConfig?.fsrsParameters
   const missingMemory = !memory
-  const invalidParameters = !weights || ![17, 19, 21].includes(weights.length) || weights.some((value) => !Number.isFinite(value))
   const lastReviewRequired = card.state === 'review' || card.state === 'relearning' || imported.repetitions > 0
   const lastReview = imported.lastReviewTimeSeconds
   const valid = Boolean(
@@ -485,7 +539,7 @@ export function importedCardExactness(card: CardRecord, deck: DeckRecord | undef
     && memory
     && Number.isFinite(memory.stability) && memory.stability >= 0
     && Number.isFinite(memory.difficulty) && memory.difficulty >= 1 && memory.difficulty <= 10
-    && Number.isFinite(retention) && retention! >= 0.75 && retention! <= 0.99
+    && retentionValid
     && !invalidParameters
     && Number.isInteger(imported.repetitions) && imported.repetitions >= 0
     && Number.isInteger(imported.lapses) && imported.lapses >= 0
@@ -528,7 +582,7 @@ function makeReport(filename: string, version: ImportValidationReport['packageVe
     suspendedCards: snapshot.cards.filter((card) => card.userSuspended).length,
     buriedCards: snapshot.cards.filter((card) => card.sessionBuried || card.importedBuried).length,
     newCards: snapshot.cards.filter((card) => card.state === 'new').length,
-    learningCards: snapshot.cards.filter((card) => card.state === 'learning' || card.state === 'relearning').length,
+    learningCards: snapshot.cards.filter((card) => card.state === 'learning').length,
     reviewCards: snapshot.cards.filter((card) => card.state === 'review').length,
     reconstructedCards: relevant.filter((card) => card.importedScheduling?.memoryState).length,
     inexactCards: inexact,

@@ -397,8 +397,10 @@ describe('validation and sandbox hardening', () => {
     const mature: CardRecord = { ...card, state: 'review', fsrsState: undefined, importedScheduling: { cardType: 2, queue: 2, due: 10, intervalDays: 10, easeFactorPermille: 2500, repetitions: 3, lapses: 1, remainingSteps: 0, originalDue: 0, rawData: '', dueKind: 'day', effectiveDue: 10, dueInterpretationExact: true, memoryState: { stability: 10, difficulty: 5 }, desiredRetention: .9, lastReviewTimeSeconds: 1_700_000_000 } }
     const configured: DeckRecord = { ...deck, importedConfig: { desiredRetention: .9, fsrsParameters: Array(21).fill(.2) } }
     expect(importedCardExactness(mature, configured, new Date('2026-08-18T00:00:00Z')).exact).toBe(true)
+    expect(importedCardExactness(mature, { ...deck, importedConfig: { desiredRetention: .9, fsrsParameterSource: 'anki_default' } }, new Date('2026-08-18T00:00:00Z')).exact).toBe(true)
     expect(importedCardExactness({ ...mature, importedScheduling: { ...mature.importedScheduling!, memoryState: { stability: -1, difficulty: 20 } } }, configured).exact).toBe(false)
     expect(importedCardExactness(mature, { ...configured, importedConfig: { desiredRetention: .9, fsrsParameters: [1, Number.NaN] } }).exact).toBe(false)
+    expect(importedCardExactness(mature, { ...deck, importedConfig: { desiredRetention: .9, fsrsParameterSource: 'invalid' } }).exact).toBe(false)
   })
 
   it('uses one first-kana control and parent-mediated HTTPS links without popup sandbox rights', () => {
