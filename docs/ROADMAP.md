@@ -22,4 +22,4 @@ Add carefully timed probes that distinguish accurate but effortful retrieval fro
 
 ## Later generated material
 
-Constrained AI-generated material may eventually support contextual exercises after validation, provenance, evidence labeling, and failure handling exist. It must remain optional and outside the scheduler/review core. Version 3 uses Supabase only for the private canonical collection; it contains no LLM, generative-AI call, or local model.
+Constrained AI-generated material may eventually support contextual exercises after validation, provenance, evidence labeling, and failure handling exist. It must remain optional and outside the scheduler/review core. Version 3 uses Cloudflare only for collection storage; it contains no LLM, generative-AI call, or local model.

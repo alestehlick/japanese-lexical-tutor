@@ -8,7 +8,7 @@ The importer preserves Anki collection state, but preservation and a faithful li
 - `test`: cards and review events are copied to isolated disposable stores. Leaving Test deletes them.
 - `live`: permanent review history is enabled only after the exact validation gate passes. It cannot be selected manually.
 
-The public starter data has 500 notes and 918 cards but no personal audio or review history. It is useful for disposable reviewer testing, not as a mature learner migration, so it remains `unmigrated` and is never allowed to seed a new private cloud collection.
+The public starter data has 500 notes and 918 cards but no personal audio or review history. It is useful for disposable reviewer testing, not as a mature learner migration, so it remains `unmigrated` and is never allowed to seed the shared Cloudflare collection.
 
 ## Fidelity report
 

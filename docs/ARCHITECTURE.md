@@ -15,19 +15,19 @@ Card      → Note + Template + Deck + independent FSRS state + operational over
 
 The iPad reviewer is the primary runtime. Collection management is lazy-loaded; the reviewer, queue, scheduler, media playback, and offline commit path stay in the main bundle.
 
-## Private cloud and offline cache
+## Shared Cloudflare collection and offline cache
 
-Supabase is the canonical store. One authenticated user owns exactly one `jlt_collections` row. Owner-scoped JSON entities store notes, cards, FSRS state, settings, activation state, migration metadata, and content-addressed media metadata. Review rows are append-only. Private Storage contains media at `user/collection/hash/id` paths.
+Cloudflare D1 is the canonical store. The requested no-login deployment has exactly one shared `jlt_collections` row. Revisioned JSON entities store notes, cards, FSRS state, settings, activation state, migration metadata, and content-addressed media metadata. Review rows are append-only. R2 contains media at `shared-cloudflare/collection/hash/id` paths.
 
-IndexedDB is the complete offline working cache, not a second authority. Schema 6 stores each collection entity set as one coarse cache record, avoiding Safari's severe per-row write overhead while keeping review commits atomic. Sync state, the durable outbox, conflict quarantine, and resumable private-media staging use separate stores.
+IndexedDB is the complete offline working cache, not a second authority. Schema 6 stores each collection entity set as one coarse cache record, avoiding Safari's severe per-row write overhead while keeping review commits atomic. Sync state, the durable outbox, conflict quarantine, and resumable R2-media staging use separate stores.
 
-On a fresh device, the app authenticates, downloads the complete authoritative snapshot, verifies every media byte count and SHA-256, validates the reconstructed collection, and atomically switches the local cache. Verified media batches are staged durably so a connection loss resumes rather than restarts the transfer.
+On a fresh device, the app opens directly, downloads the complete authoritative snapshot, verifies every media byte count and SHA-256, validates the reconstructed collection, and atomically switches the local cache. Verified media batches are staged durably so a connection loss resumes rather than restarts the transfer.
 
 Routine sync uses a lightweight collection identity check and incremental change cursor. A full snapshot is reserved for fresh-device bootstrap, missing-history recovery, and review-conflict rebase.
 
 ## Offline review transaction
 
-A grade atomically compares the current cached card with the presented state, writes the next independent FSRS state, appends a unique immutable event, and updates collection metadata. The next sync derives an outbox mutation. Server-side `jlt_apply_sync_batch` atomically compares the card revision, appends all events, updates the card, writes change-log entries, and stores an idempotency receipt.
+A grade atomically compares the current cached card with the presented state, writes the next independent FSRS state, appends a unique immutable event, and updates collection metadata. The next sync derives an outbox mutation. The Cloudflare Worker uses a D1 transaction batch to compare the card revision, append all events, update the card, write change-log entries, and store an idempotency receipt.
 
 If two devices review the same card, the losing mutation is quarantined. The client reloads the latest server card, replays the local ratings in timestamp order using the same FSRS configuration, and submits a new compare-and-swap batch. Neither review event is discarded. Ordinary entity conflicts are retried on the latest revision; rejected or structurally unresolvable conflicts remain visible and lock live study.
 
@@ -35,13 +35,13 @@ If two devices review the same card, the losing mutation is quarantined. The cli
 
 ZIP, zstd, protobuf, SQLite/WASM, and validation run locally. The importer creates an in-memory `CollectionSnapshot` and validates references, identities, field order, queue/due meaning, scheduler state, history chronology, FSRS parameters, media hashes, and live eligibility before writing.
 
-Commit first downloads a safety backup, then replaces the coarse collection-cache records in one IndexedDB transaction. Parse, validation, or transaction failure leaves the installed collection unchanged. An account with no cloud collection cannot seed the bundled unmigrated starter; only an exact live APKG can create the canonical collection.
+Commit first downloads a safety backup, then replaces the coarse collection-cache records in one IndexedDB transaction. Parse, validation, or transaction failure leaves the installed collection unchanged. An empty Cloudflare project cannot be seeded from the bundled unmigrated starter; only an exact live APKG can create the canonical collection.
 
 ## Template and media isolation
 
 Each card uses an iframe with `sandbox="allow-scripts"` and no same-origin, forms, navigation, downloads, or popup privileges. Its CSP blocks connections, frames, and unbound resources. Imported inline scripts are converted to data-source scripts so the parent application's CSP can continue to forbid inline execution; the iframe remains an opaque origin. Bound media becomes Blob URLs inside the sandbox.
 
-The injected bridge accepts token-scoped template-ready, typed-answer, hint, audio, error, and HTTPS-link messages. Grading, scheduler state, navigation, IndexedDB, authentication, and cloud calls remain parent-owned. Programmatic template autoplay is suppressed; a persistent parent-owned audio element handles prompt and answer playback while the user's tap activation is valid.
+The injected bridge accepts token-scoped template-ready, typed-answer, hint, audio, error, and HTTPS-link messages. Grading, scheduler state, navigation, IndexedDB, and cloud calls remain parent-owned. Programmatic template autoplay is suppressed; a persistent parent-owned audio element handles prompt and answer playback while the user's tap activation is valid.
 
 ## Queue and scheduling
 

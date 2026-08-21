@@ -5,24 +5,24 @@
 | Store | Key | Purpose |
 | --- | --- | --- |
 | `collectionCache` | collection store name | Coarse arrays for decks, note types, notes, cards, media bytes, history, activations, settings, metadata, migrations, and disposable Test state |
-| `syncState` | `cloud` | Account/collection/device identity, incremental cursor, entity revisions/hashes, known immutable event IDs |
+| `syncState` | `cloud` | Cloudflare collection/device identity, incremental cursor, entity revisions/hashes, known immutable event IDs |
 | `syncOutbox` | mutation UUID | Durable ordered entity, history, or atomic card+review mutations |
 | `syncConflicts` | conflict ID | Preserved local/server payloads and review events awaiting automatic or operator resolution |
-| `syncMediaStage` | account/collection/batch ID | Verified raw media bytes for resumable fresh-device bootstrap |
+| `syncMediaStage` | collection/batch ID | Verified raw media bytes for resumable fresh-device bootstrap |
 
-The older entity-per-row and Phase 1 stores remain in the database only as migration sources. Schema 5 packs an existing collection into the coarse cache without changing any entity. Schema 6 adds resumable private-media staging. Media bytes are persisted as `ArrayBuffer` and reconstructed as `Blob` at the application boundary because WebKit cannot reliably clone `Blob` into IndexedDB.
+The older entity-per-row and Phase 1 stores remain in the database only as migration sources. Schema 5 packs an existing collection into the coarse cache without changing any entity. Schema 6 adds resumable R2-media staging. Media bytes are persisted as `ArrayBuffer` and reconstructed as `Blob` at the application boundary because WebKit cannot reliably clone `Blob` into IndexedDB.
 
-## Supabase schema
+## Cloudflare schema
 
 | Table | Key | Purpose |
 | --- | --- | --- |
-| `jlt_collections` | collection UUID | Exactly one owner, bootstrap completion, generation |
+| `jlt_collections` | collection UUID | Singleton canonical identity, bootstrap completion, generation |
 | `jlt_entities` | collection/type/entity ID | JSON payload, tombstone, monotonically increasing revision |
 | `jlt_review_events` | collection/event ID | Immutable review payload and indexed card/time |
-| `jlt_changes` | global sequence | Owner-filtered incremental entity/review feed |
+| `jlt_changes` | global sequence | Incremental entity/review feed |
 | `jlt_mutation_receipts` | collection/mutation ID | Idempotent result for every applied, conflicted, or rejected mutation |
 
-The private `jlt-media` bucket stores content-addressed objects. Browser clients can select and insert only beneath their authenticated UID and cannot update or delete objects.
+The `FILES` R2 binding stores content-addressed objects beneath `shared-cloudflare/<collection>/<sha256>/<media-id>`. The Worker validates collection identity, MIME type, size, and digest path and does not expose update/delete routes.
 
 ## Identity and independent schedules
 

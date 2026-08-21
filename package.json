@@ -9,8 +9,9 @@
   },
   "scripts": {
     "dev": "vite",
-    "preview": "vite preview --base /japanese-lexical-tutor/",
+    "preview": "vite preview",
     "build": "tsc -b && vite build",
+    "postbuild": "node scripts/package-sites-build.mjs",
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint .",
     "test": "vitest run",
@@ -22,7 +23,7 @@
     "recover-media": "node scripts/recover-apkg-media.mjs"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.112.3",
+    "drizzle-orm": "0.45.2",
     "fflate": "0.8.3",
     "fzstd": "0.1.1",
     "react": "19.2.8",
@@ -33,6 +34,9 @@
   },
   "devDependencies": {
     "@bokuweb/zstd-wasm": "0.0.27",
+    "@cloudflare/vite-plugin": "1.53.1",
+    "@cloudflare/vitest-pool-workers": "0.22.0",
+    "@cloudflare/workers-types": "5.20260821.1",
     "@eslint/js": "10.0.1",
     "@playwright/test": "^1.62.1",
     "@types/node": "26.2.0",
@@ -40,6 +44,7 @@
     "@types/react-dom": "19.2.4",
     "@types/sql.js": "^1.4.11",
     "@vitejs/plugin-react": "6.0.5",
+    "drizzle-kit": "0.31.10",
     "eslint": "10.8.1",
     "eslint-plugin-react-hooks": "7.1.1",
     "eslint-plugin-react-refresh": "0.5.4",
@@ -48,6 +53,7 @@
     "typescript-eslint": "8.67.0",
     "vite": "8.2.1",
     "vite-plugin-pwa": "1.3.0",
-    "vitest": "4.1.10"
+    "vitest": "4.1.10",
+    "wrangler": "4.125.0"
   }
 }

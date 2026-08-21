@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { registerSW } from 'virtual:pwa-register'
-import { AuthGate } from './cloud/AuthGate'
+import App from './App'
 import './styles.css'
 
 const updateServiceWorker = registerSW({
@@ -28,6 +28,6 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AuthGate />
+    <App />
   </StrictMode>,
 )

@@ -119,9 +119,9 @@ function singleton<T>(entities: CloudEntity[], entityType: CloudEntityType, enti
 }
 
 export async function verifiedMediaBlob(blob: Blob, expectedSha256: string, expectedSize: number): Promise<Blob> {
-  if (blob.size !== expectedSize) throw new Error('Downloaded private media has an unexpected byte size.')
+  if (blob.size !== expectedSize) throw new Error('Downloaded Cloudflare media has an unexpected byte size.')
   const actual = await sha256(new Uint8Array(await blob.arrayBuffer()))
-  if (actual !== expectedSha256) throw new Error('Downloaded private media failed SHA-256 verification.')
+  if (actual !== expectedSha256) throw new Error('Downloaded Cloudflare media failed SHA-256 verification.')
   return blob
 }
 
@@ -132,7 +132,7 @@ export function cloudEntitiesToSnapshot(
 ): CollectionSnapshot {
   const media = payloads<CloudMediaPayload>(entities, 'media').map((payload) => {
     const blob = mediaBlobs.get(payload.id)
-    if (!blob) throw new Error(`Private media ${payload.filename} is not available offline.`)
+    if (!blob) throw new Error(`Cloudflare media ${payload.filename} is not available offline.`)
     return {
       id: payload.id,
       filename: payload.filename,

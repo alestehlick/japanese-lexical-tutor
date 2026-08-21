@@ -1,4 +1,4 @@
-name: Test, build, and deploy GitHub Pages
+name: Test Cloudflare release
 
 on:
   pull_request:
@@ -8,34 +8,14 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: cloudflare-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  database-tests:
+  verify:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: supabase/setup-cli@v2
-        with:
-          version: 2.115.0
-          github-token: ${{ github.token }}
-      - run: supabase db start
-      - run: supabase db lint --local
-      - run: supabase test db
-      - if: always()
-        run: supabase stop --no-backup
-
-  build:
-    runs-on: ubuntu-latest
-    needs: database-tests
-    env:
-      VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -45,10 +25,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: actions/configure-pages@v5
-      - name: Require private cloud configuration
-        if: github.event_name != 'pull_request'
-        run: test -n "$VITE_SUPABASE_URL" && test -n "$VITE_SUPABASE_PUBLISHABLE_KEY"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
@@ -56,18 +32,5 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium webkit
       - run: pnpm test:e2e
       - run: pnpm build
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: dist
-
-  deploy:
-    if: github.event_name != 'pull_request'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Verify Sites package
+        run: test -f dist/server/index.js && test -f dist/client/index.html && test -f dist/.openai/hosting.json && test -f dist/.openai/drizzle/0000_cloudflare_collection.sql

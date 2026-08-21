@@ -1,16 +1,16 @@
+import { cloudflare } from '@cloudflare/vite-plugin'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { defineConfig } from 'vitest/config'
 
-const repositoryBase = '/japanese-lexical-tutor/'
-
-export default defineConfig(({ command }) => ({
-  base: command === 'serve' ? '/' : repositoryBase,
+export default defineConfig(({ mode }) => ({
+  base: '/',
   optimizeDeps: {
     exclude: ['@bokuweb/zstd-wasm'],
   },
   plugins: [
     react(),
+    ...(mode === 'test' || process.env.VITE_E2E_LOCAL_ONLY === 'true' ? [] : [cloudflare()]),
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['media/_Jap background-dark.png', 'icons/apple-touch-icon.png'],

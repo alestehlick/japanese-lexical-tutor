@@ -55,7 +55,7 @@ export type SyncProgressListener = (progress: SyncProgress) => void
 
 export class CloudBootstrapDeferredError extends Error {
   constructor() {
-    super('Import an exactly validated Anki package before creating the canonical private collection.')
+    super('Import an exactly validated Anki package before creating the shared Cloudflare collection.')
     this.name = 'CloudBootstrapDeferredError'
   }
 }
@@ -141,7 +141,7 @@ async function mediaForEntities(
       completed += 1
       progress(listener, {
         phase: 'downloading', completed, total: mediaEntities.length,
-        message: `Securing private media ${completed} of ${mediaEntities.length}`,
+        message: `Caching Cloudflare media ${completed} of ${mediaEntities.length}`,
       })
       return downloadedAsset
     }))).filter((asset) => asset !== undefined)
@@ -328,12 +328,12 @@ async function uploadPendingMedia(
   for (const batch of chunks(pendingIds, 6)) {
     await Promise.all(batch.map(async (id) => {
       const asset = media.get(id)
-      if (!asset) throw new Error(`Pending private media ${id} is missing from the offline cache.`)
+      if (!asset) throw new Error(`Pending Cloudflare media ${id} is missing from the offline cache.`)
       await transport.uploadMedia(snapshot.metadata.collectionId, asset)
       completed += 1
       progress(listener, {
         phase: 'uploading', completed, total: pendingIds.length,
-        message: `Protecting private media ${completed} of ${pendingIds.length}`,
+        message: `Uploading Cloudflare media ${completed} of ${pendingIds.length}`,
       })
     }))
   }
@@ -593,7 +593,7 @@ export async function synchronizeCollection(
   let bootstrap: CloudBootstrap | undefined
 
   if (state && state.userId !== transport.userId) {
-    throw new Error('This offline cache belongs to a different signed-in account. Sign out and clear private device data before switching accounts.')
+    throw new Error('This offline cache belongs to a different Cloudflare collection. Clear this device cache before switching collections.')
   }
 
   if (collection?.bootstrapComplete && (!state || state.collectionId !== collection.id)) {
@@ -607,7 +607,7 @@ export async function synchronizeCollection(
     if (local.settings.installationMode !== 'live' || local.metadata.sourcePackage?.schedulingFidelity !== 'exact') {
       progress(listener, {
         phase: 'idle', completed: 0, total: 0,
-        message: 'Import your exact Anki package to resume the unfinished private collection',
+        message: 'Import your exact Anki package to resume the unfinished Cloudflare collection',
       })
       throw new CloudBootstrapDeferredError()
     }
@@ -625,7 +625,7 @@ export async function synchronizeCollection(
     if (local.settings.installationMode !== 'live' || local.metadata.sourcePackage?.schedulingFidelity !== 'exact') {
       progress(listener, {
         phase: 'idle', completed: 0, total: 0,
-        message: 'Import your exact Anki package to create the canonical private collection',
+        message: 'Import your exact Anki package to create the shared Cloudflare collection',
       })
       throw new CloudBootstrapDeferredError()
     }

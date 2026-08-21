@@ -10,8 +10,6 @@ export function HomeScreen(props: {
   syncMessage: string
   syncPhase: SyncProgress['phase']
   syncConflictCount: number
-  cloudEmail?: string
-  onSignOut?: () => Promise<void>
   onNavigate: (screen: AppScreen) => void
   onTestMode: () => Promise<void>
   onLeaveTest: () => Promise<void>
@@ -52,8 +50,7 @@ export function HomeScreen(props: {
         ] as const).map(([screen, label]) => <button key={screen} type="button" onClick={() => props.onNavigate(screen)}>{label}</button>)}
       </nav>
       <div className={`cloud-state cloud-${props.syncPhase}`} title={props.syncMessage}>
-        <span>{props.syncPhase === 'complete' ? 'Private collection synced' : props.syncPhase === 'offline' ? 'Offline — saved on device' : props.syncMessage}</span>
-        {props.cloudEmail && <button type="button" onClick={() => void props.onSignOut?.()} aria-label={`Sign out ${props.cloudEmail}`}>Lock</button>}
+        <span>{props.syncPhase === 'complete' ? 'Cloudflare collection synced' : props.syncPhase === 'offline' ? 'Offline — pending Cloudflare sync' : props.syncMessage}</span>
       </div>
       <div className="collection-summary">{props.counts.notes} notes · {props.counts.cards} cards</div>
     </main>

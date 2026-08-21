@@ -10,21 +10,19 @@ Record the test device before starting:
 | iPadOS version/build | |
 | Safari version | |
 | PWA build/commit | |
-| Supabase migration | |
 | Wi-Fi/network | |
 | Tester/date | |
 
 Use the real private collection and real audio. Store screenshots/logs privately.
 
-## Install, authentication, and bootstrap
+## Install and Cloudflare bootstrap
 
-- [ ] Clear prior website data, open the production URL in Safari, and confirm the private sign-in gate.
-- [ ] Complete the magic link on the same iPad and return to the correct Pages subpath.
+- [ ] Clear prior website data, open the production URL in Safari, and confirm the app opens without a sign-in gate.
 - [ ] Add to Home Screen, launch standalone, and confirm no browser chrome or clipped safe areas.
-- [ ] Keep the PWA foregrounded through fresh-device bootstrap; progress advances and 513 media files complete without white screens.
-- [ ] Interrupt bootstrap once by disabling Wi-Fi, relaunch, reconnect, and confirm it resumes verified media rather than restarting from zero.
-- [ ] Confirm 500 notes, 918 cards, live installation state, and the expected due count match desktop.
-- [ ] Lock/sign in again; the correct account cache returns. Confirm another account is refused until the old offline copy is explicitly removed.
+- [ ] Import the real APKG from Files without a white screen or Safari termination.
+- [ ] Confirm 500 notes, 918 cards, live installation state, and the expected due count match Anki.
+- [ ] Wait for `Cloudflare collection synced`, force-quit, and relaunch; the same collection returns.
+- [ ] Clear website data on a second test device/profile and confirm it bootstraps matching counts/media from Cloudflare without importing the APKG.
 
 ## Reviewer rendering and touch
 
@@ -64,14 +62,13 @@ Use the real private collection and real audio. Store screenshots/logs privately
 - [ ] Force-quit after a completed grade and confirm the grade/history/due state survived.
 - [ ] Force-quit before grading and confirm no review event was fabricated.
 
-## Offline, reconnect, and cross-device conflict
+## Offline and reconnect
 
 - [ ] Load once online, enable Airplane Mode, force-quit, relaunch from Home Screen, and reach Study from the service-worker cache.
 - [ ] Grade at least five offline cards, force-quit/relaunch still offline, and confirm their due states/history remain.
-- [ ] Reconnect; status reaches synced and desktop receives exactly those events once.
-- [ ] Repeat reconnect/network flapping during upload; no duplicate history rows appear.
-- [ ] Deliberately review the same test card once on desktop and once offline on iPad, reconnect, and confirm both events survive and the rebased schedule converges.
-- [ ] Confirm Test-mode reviews/activations never appear on desktop or in canonical history.
+- [ ] Reconnect, wait for `Cloudflare collection synced`, and confirm no duplicate events.
+- [ ] On the second device, sync and confirm the five new events and final FSRS card states match exactly.
+- [ ] Confirm Test-mode reviews/activations never enter D1 live history.
 
 ## PWA updates and storage pressure
 
@@ -94,12 +91,12 @@ Use the real private collection and real audio. Store screenshots/logs privately
 
 | Gate | Result | Evidence/notes |
 | --- | --- | --- |
-| Install/auth/bootstrap | NOT RUN | |
+| Install/Cloudflare bootstrap | NOT RUN | |
 | Reviewer/touch/scroll | NOT RUN | |
 | Audio routes/autoplay | NOT RUN | |
 | IME/accessibility | NOT RUN | |
 | Orientation/lifecycle | NOT RUN | |
-| Offline/reconnect/conflict | NOT RUN | |
+| Offline/reconnect | NOT RUN | |
 | PWA update | NOT RUN | |
 | APKG/backup operations | NOT RUN | |
 

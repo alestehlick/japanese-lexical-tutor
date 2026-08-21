@@ -13,7 +13,7 @@ test('renders, reveals, and advances a sandboxed card without a blank frame', as
   await expect(card).toBeVisible()
   await expect.poll(async () => (await card.boundingBox())?.height ?? 0).toBeGreaterThan(200)
   await expect(card).not.toHaveText('')
-  await expect(frame.contentFrame().locator('#jfreq-target-root')).not.toHaveText('')
+  await expect(frame.contentFrame().locator('#jfreq-card')).not.toHaveText('')
 
   await page.getByRole('button', { name: 'Show answer' }).click()
   await expect(page.locator('.grade-button')).toHaveCount(4)
@@ -33,7 +33,7 @@ test('reloads the production PWA while fully offline', async ({ context, page },
   await context.setOffline(true)
   await page.reload({ waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { name: 'Study' })).toBeVisible()
-  await expect(page.getByText(/Local development mode/)).toBeVisible()
+  await expect(page.getByText(/Unmigrated/)).toBeVisible()
 })
 
 test('imports and reviews the external canonical APKG on iPad WebKit', async ({ page }, testInfo) => {
@@ -71,7 +71,7 @@ test('imports and reviews the external canonical APKG on iPad WebKit', async ({ 
   const frame = page.locator('iframe[title]')
   await expect(frame).toBeVisible()
   await expect(frame.contentFrame().locator('#jfreq-card')).toBeVisible()
-  await expect(frame.contentFrame().locator('#jfreq-target-root')).not.toHaveText('')
+  await expect(frame.contentFrame().locator('#jfreq-card')).not.toHaveText('')
   await page.getByRole('button', { name: 'Show answer' }).click()
   const progress = page.locator('.review-number')
   const progressBefore = await progress.textContent()

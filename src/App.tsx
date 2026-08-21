@@ -14,7 +14,7 @@ import {
 } from './persistence/collectionDb'
 import { HomeScreen, type AppScreen } from './ui/HomeScreen'
 import { CollectionReviewer } from './ui/CollectionReviewer'
-import { SupabaseSyncTransport } from './cloud/supabase'
+import { CloudflareSyncTransport } from './cloud/cloudflare'
 import { CloudBootstrapDeferredError, SyncCoordinator } from './cloud/syncEngine'
 import type { SyncProgress } from './cloud/types'
 import { getSyncState, listSyncConflicts } from './persistence/syncDb'
@@ -47,7 +47,7 @@ function primeAudio(): void {
   }
 }
 
-export default function App(props: { cloudUserId?: string; cloudEmail?: string; onSignOut?: () => Promise<void> }) {
+export default function App() {
   const [ready, setReady] = useState(false)
   const [fatalError, setFatalError] = useState('')
   const [status, setStatus] = useState('')
@@ -56,12 +56,12 @@ export default function App(props: { cloudUserId?: string; cloudEmail?: string; 
   const [reviewCardId, setReviewCardId] = useState<string | null>(null)
   const [pendingTargetCardId, setPendingTargetCardId] = useState<string | null>(null)
   const [reviewedCount, setReviewedCount] = useState(0)
-  const [syncProgress, setSyncProgress] = useState<SyncProgress>({ phase: 'idle', completed: 0, total: 0, message: props.cloudUserId ? 'Checking private collection' : 'Local development mode' })
+  const [syncProgress, setSyncProgress] = useState<SyncProgress>({ phase: 'idle', completed: 0, total: 0, message: 'Connecting to Cloudflare' })
   const [updateReady, setUpdateReady] = useState(() => Boolean((window as typeof window & { __jltUpdateReady?: boolean }).__jltUpdateReady))
   const [syncConflictCount, setSyncConflictCount] = useState(0)
 
   const artworkStyle = useMemo(() => ({ '--artwork-url': `url("${mediaUrl('_Jap background-dark.png')}")` }) as React.CSSProperties, [])
-  const syncTransport = useMemo(() => props.cloudUserId ? new SupabaseSyncTransport(props.cloudUserId) : null, [props.cloudUserId])
+  const syncTransport = useMemo(() => import.meta.env.VITE_E2E_LOCAL_ONLY === 'true' ? null : new CloudflareSyncTransport(), [])
 
   const refresh = useCallback(async () => {
     const [fresh, conflicts] = await Promise.all([
@@ -85,24 +85,22 @@ export default function App(props: { cloudUserId?: string; cloudEmail?: string; 
         const seed = await loadDefaultSeed()
         await initializeCollection(seed)
         await unburySessionCards('all')
-        if (syncTransport) {
-          try {
-            await syncNow()
-          } catch (error) {
-            if (error instanceof CloudBootstrapDeferredError) {
-              await refresh()
-              setReady(true)
-              return
-            }
-            const state = await getSyncState()
-            if (!state || state.userId !== syncTransport.userId) throw new Error('Connect this device once to install your canonical private collection.', { cause: error })
-            setSyncProgress({
-              phase: navigator.onLine === false ? 'offline' : 'error', completed: 0, total: 0,
-              message: error instanceof Error ? error.message : 'Cloud sync is temporarily unavailable.',
-            })
+        if (!syncTransport) {
+          await refresh()
+        } else try {
+          await syncNow()
+        } catch (error) {
+          if (error instanceof CloudBootstrapDeferredError) {
             await refresh()
+            setReady(true)
+            return
           }
-        } else {
+          const state = await getSyncState()
+          if (!state || state.userId !== syncTransport.userId) throw new Error('Connect this device once to install the shared Cloudflare collection.', { cause: error })
+          setSyncProgress({
+            phase: navigator.onLine === false ? 'offline' : 'error', completed: 0, total: 0,
+            message: error instanceof Error ? error.message : 'Cloudflare sync is temporarily unavailable.',
+          })
           await refresh()
         }
         setReady(true)
@@ -202,6 +200,12 @@ export default function App(props: { cloudUserId?: string; cloudEmail?: string; 
       const fresh = await refresh()
       setReviewedCount((value) => value + 1)
       loadNext(fresh, before.noteId, pendingTargetCardId)
+      if (syncTransport && mode === 'live' && navigator.onLine !== false) {
+        void syncNow().catch((error) => setSyncProgress({
+          phase: 'error', completed: 0, total: 0,
+          message: error instanceof Error ? error.message : 'Cloudflare sync is temporarily unavailable.',
+        }))
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'The review could not be saved.')
     }
@@ -231,7 +235,7 @@ export default function App(props: { cloudUserId?: string; cloudEmail?: string; 
     onChanged: async () => {
       const fresh = await refresh()
       if (syncTransport && fresh.settings.installationMode !== 'test' && navigator.onLine !== false) {
-        void syncNow().catch((error) => setSyncProgress({
+        await syncNow().catch((error) => setSyncProgress({
           phase: error instanceof CloudBootstrapDeferredError ? 'idle' : 'error', completed: 0, total: 0,
           message: error instanceof Error ? error.message : 'Cloud sync is temporarily unavailable.',
         }))
@@ -241,7 +245,7 @@ export default function App(props: { cloudUserId?: string; cloudEmail?: string; 
 
   return (
     <div className="app" style={artworkStyle}>
-      {screen === 'home' && <HomeScreen due={due} counts={{ notes: snapshot.notes.filter((note) => !note.archivedAt).length, cards: snapshot.cards.filter((card) => !card.archivedAt).length }} settings={snapshot.settings} syncMessage={syncProgress.message} syncPhase={syncProgress.phase} syncConflictCount={syncConflictCount} cloudEmail={props.cloudEmail} onSignOut={props.onSignOut} onNavigate={(next) => void navigate(next)} onTestMode={beginTest} onLeaveTest={discardTest} />}
+      {screen === 'home' && <HomeScreen due={due} counts={{ notes: snapshot.notes.filter((note) => !note.archivedAt).length, cards: snapshot.cards.filter((card) => !card.archivedAt).length }} settings={snapshot.settings} syncMessage={syncProgress.message} syncPhase={syncProgress.phase} syncConflictCount={syncConflictCount} onNavigate={(next) => void navigate(next)} onTestMode={beginTest} onLeaveTest={discardTest} />}
       {screen === 'review' && reviewCard && reviewNote && reviewNoteType && (
         <CollectionReviewer
           key={reviewCard.id}

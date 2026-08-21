@@ -148,7 +148,7 @@ async function initializeLive(): Promise<void> {
   })
 }
 
-describe('private cloud synchronization', () => {
+describe('Cloudflare synchronization', () => {
   beforeEach(async () => {
     await __resetDatabaseForTests()
     await initializeLive()

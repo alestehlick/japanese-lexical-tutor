@@ -236,7 +236,7 @@ async function migrateCollectionStateV6(metadata: CollectionMetadata): Promise<v
       appliedAt: now.toISOString(),
       fromVersion: metadata.schemaVersion,
       toVersion: 6,
-      note: 'Added account-scoped staging for verified private media so interrupted fresh-device bootstrap can resume.',
+      note: 'Added collection-scoped staging for verified Cloudflare media so interrupted fresh-device bootstrap can resume.',
     } satisfies MigrationRecord)
   })
 }

@@ -1,57 +1,27 @@
-# Security and synchronization design
+# Security and synchronization
 
-## Trust boundaries
+## Requested trust model
 
-The GitHub Pages deployment is public code and public static assets. It contains a Supabase publishable key, which is not a secret; authorization is enforced by PostgreSQL row-level security, function checks using `auth.uid()`, and private Storage policies. Service-role keys must never enter GitHub, browser environment variables, build output, or support logs.
+The app and API are intentionally public and have no login. There is one shared canonical D1 collection. Same-origin browser writes are enforced and CORS is not enabled, which limits drive-by writes from unrelated web pages, but it is not authentication: a person or script that calls the public API directly can read or modify data. Do not describe this deployment as private or access-controlled.
 
-Personal APKG files are decoded locally and are never uploaded as packages. Notes, cards, schedules, activation state, and history are uploaded only as owner-scoped canonical entities. Media bytes use a private bucket. IndexedDB is protected by the browser profile and device OS, not cryptographically encrypted at rest by this application; the sign-out screen is an application lock, not a defense against a person with device/DevTools access.
+Personal APKG files are decoded in the browser and never uploaded as package files. The validated notes/cards/schedules/history are synchronized to D1; media bytes are stored in R2. Nothing personal is committed to GitHub.
 
-## Server enforcement
+## Durable offline protocol
 
-- `jlt_collections.owner_id` is unique, establishing one canonical collection per user.
-- Direct browser mutation grants are revoked from all collection tables.
-- Owner-only `SELECT` policies protect every table.
-- Security-definer RPCs validate authentication and collection ownership with a fixed empty search path.
-- Entity mutations use expected revisions and increment revisions atomically.
-- Review batches append events and update the final card in the same transaction.
-- Event IDs and mutation IDs are unique; mutation receipts make retries idempotent.
-- A database trigger rejects ordinary review update/delete operations.
-- Storage reads/inserts require the authenticated UID as the first path component. Objects are content-addressed and browser updates/deletes are not allowed.
+IndexedDB is the complete offline working cache required for iPad reliability, not the canonical authority. Each persistent local change is compared with the last synchronized entity revision and placed in a durable outbox. Mutation UUID receipts make retries idempotent. Card review mutations atomically combine the immutable review event with the card’s new FSRS state. Revision mismatches are preserved as conflicts; permanent Study is locked until safe rebasing resolves them.
 
-## Client synchronization sequence
+Fresh devices download the D1 snapshot and SHA-256-verify every R2 object before replacing the local cache. Interrupted media bootstrap uses a staging store and resumes without discarding verified files. Test-mode reviews are filtered at both client and Worker boundaries and never enter D1.
 
-1. Commit the local operation to IndexedDB before acknowledging the grade.
-2. Compare the current local entity hashes with the last acknowledged hashes and persist mutations to `syncOutbox`.
-3. Upload missing content-addressed media; an existing identical object is safe.
-4. Submit ordered mutations to `jlt_apply_sync_batch`.
-5. Remove an outbox row only after a matching receipt is durably returned.
-6. Pull changes after the stored sequence and atomically replace affected cached entity sets.
-7. Persist the new cursor/revisions/event IDs.
+## Worker boundaries
 
-A process crash at any boundary replays the same outbox mutation ID. Applied receipts return `duplicate`; conflicted/rejected receipts return the original result. Test-mode state is filtered at both client and server boundaries.
+- D1 queries use prepared statements and bounded inputs.
+- Entity/card compare-and-swap operations use transaction batches and constraint-backed guards.
+- Review rows have database triggers rejecting update/delete.
+- JSON requests and mutation counts are bounded.
+- R2 uploads are streamed, limited to 25 MB, MIME-allowlisted, and checked against the content-addressed SHA-256 path.
+- API responses and media are served with explicit cache controls; API CORS is absent.
+- Worker logs contain route/error metadata, never APKG contents, note fields, or media bytes.
 
-## Conflict policy
+## Recovery
 
-Same-card reviews are never last-write-wins. The local event batch is preserved, the latest server card is loaded, local ratings are replayed in chronological order with monotonic timestamps and the same retention/weights, and a new atomic batch is submitted on the latest revision.
-
-Ordinary entity compare-and-swap conflicts preserve both payloads locally, then retry the local edit against the latest server revision. The server change log retains the superseded payload for audit. A rejected or structurally unresolvable mutation stays quarantined and locks live Study; it is displayed in Backup / Settings so the learner can export a backup before intervention.
-
-## Fresh-device and recovery rules
-
-A completed remote collection always wins over an unrelated local starter database. The client downloads all entities/history, downloads or reuses media by content hash, verifies size and SHA-256, validates the reconstructed snapshot, and switches IndexedDB atomically. Verified media batches are account/collection scoped and survive interruption.
-
-Routine sync is incremental. A full history reconciliation runs when the local cache is missing event IDs that were previously acknowledged, restoring immutable rows after a damaged cache or older backup. The client never creates a cloud collection from `unmigrated` or Test state.
-
-## CSP and template sandbox
-
-The parent CSP permits only same-origin app assets, the configured Supabase HTTPS/WSS endpoint pattern, Blob/data media, Web Workers, SQLite WebAssembly, and data-source scripts used inside the opaque sandbox. It continues to forbid parent inline scripts, objects, and arbitrary frames/connections.
-
-The card iframe has no `allow-same-origin`. Its own CSP has `connect-src 'none'`, `frame-src 'none'`, and `form-action 'none'`. Relative CSS URLs are suppressed unless bound to local media. Only validated HTTPS link intents cross the token-scoped message bridge.
-
-## Operational controls
-
-- Use a dedicated Supabase project and enable MFA for its administrators.
-- Keep database backups/PITR appropriate to the review-history value.
-- Review Supabase Auth, Postgres, Storage, and function logs for anomalies.
-- Run `supabase db lint` and `supabase test db` before every schema deployment.
-- Treat forced Git history rewrites and service-role maintenance as audited operator actions.
+Full application backups remain the portable recovery format. Cloudflare account backups are an additional operational layer, not a replacement for migration acceptance backups. Never resolve sync trouble by clearing Safari data until Cloudflare health and a current full backup are confirmed.
