@@ -133,6 +133,27 @@ export function openDatabase(): Promise<IDBDatabase> {
       if (!database.objectStoreNames.contains(STORES.testReviewEvents)) {
         database.createObjectStore(STORES.testReviewEvents, { keyPath: 'eventId' })
       }
+
+      if (!database.objectStoreNames.contains(STORES.syncState)) {
+        database.createObjectStore(STORES.syncState, { keyPath: 'id' })
+      }
+      const outbox = database.objectStoreNames.contains(STORES.syncOutbox)
+        ? transaction.objectStore(STORES.syncOutbox)
+        : database.createObjectStore(STORES.syncOutbox, { keyPath: 'mutationId' })
+      if (!outbox.indexNames.contains('createdAt')) outbox.createIndex('createdAt', 'createdAt')
+      const conflicts = database.objectStoreNames.contains(STORES.syncConflicts)
+        ? transaction.objectStore(STORES.syncConflicts)
+        : database.createObjectStore(STORES.syncConflicts, { keyPath: 'id' })
+      if (!conflicts.indexNames.contains('createdAt')) conflicts.createIndex('createdAt', 'createdAt')
+
+      if (!database.objectStoreNames.contains(STORES.collectionCache)) {
+        database.createObjectStore(STORES.collectionCache, { keyPath: 'id' })
+      }
+      const mediaStage = database.objectStoreNames.contains(STORES.syncMediaStage)
+        ? transaction.objectStore(STORES.syncMediaStage)
+        : database.createObjectStore(STORES.syncMediaStage, { keyPath: 'id' })
+      if (!mediaStage.indexNames.contains('ownerId')) mediaStage.createIndex('ownerId', 'ownerId')
+      if (!mediaStage.indexNames.contains('collectionId')) mediaStage.createIndex('collectionId', 'collectionId')
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => {
@@ -425,7 +446,7 @@ export async function importLearnerBackup(backup: LearnerBackup): Promise<void> 
   await transactionComplete(transaction)
 }
 
-export async function __resetDatabaseForTests(): Promise<void> {
+export async function clearLocalDeviceData(): Promise<void> {
   const database = await databasePromise?.catch(() => null)
   database?.close()
   databasePromise = null
@@ -433,8 +454,12 @@ export async function __resetDatabaseForTests(): Promise<void> {
     const request = indexedDB.deleteDatabase(DATABASE_NAME)
     request.onsuccess = () => resolve()
     request.onerror = () => reject(request.error)
-    request.onblocked = () => reject(new Error('Test database deletion was blocked.'))
+    request.onblocked = () => reject(new Error('Local database deletion was blocked. Close other open tutor tabs and try again.'))
   })
+}
+
+export async function __resetDatabaseForTests(): Promise<void> {
+  await clearLocalDeviceData()
 }
 
 export async function __closeDatabaseForTests(): Promise<void> {

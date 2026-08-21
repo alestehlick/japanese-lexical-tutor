@@ -8,4 +8,4 @@ Queue ordering contains only documented operational rules: ordinary due-time pri
 
 Future diagnostic or generated-exercise work must remain outside the scheduler. Any nontrivial future intervention should record the problem addressed, evidence status, sources, implementation choice, supported claim, inference, and review date. Allowed evidence labels are `established`, `promising`, `experimental`, and `unknown`; “research-based” alone is not a bounded claim.
 
-Revision 2 records latency, typed-response outcomes, hints, assistance, modality, scheduler transitions, learning role, and activation origin for future analysis. It does not diagnose learners, generate exercises, call AI, or introduce new smart-learning heuristics.
+Version 3 records latency, typed-response outcomes, hints, assistance, modality, scheduler transitions, learning role, and activation origin for future analysis. It does not diagnose learners, generate exercises, call AI, or introduce new smart-learning heuristics.

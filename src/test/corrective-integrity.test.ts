@@ -10,7 +10,7 @@ import { importedCardExactness } from '../import/ankiPackage'
 import { validateCollectionSnapshot } from '../import/validation'
 import { createFullBackup, parseFullBackup } from '../persistence/fullBackup'
 import { __resetDatabaseForTests } from '../persistence/db'
-import { activateListening, commitCardReview, deleteNote, enterTestMode, getCollectionSnapshot, initializeCollection, leaveTestMode, saveCard, saveMediaAssets, saveNote, saveNoteType, saveSettings, unburySessionCards } from '../persistence/collectionDb'
+import { activateListening, commitCardReview, deleteNote, enterTestMode, getCollectionSnapshot, initializeCollection, leaveTestMode, replaceCollection, saveCard, saveMediaAssets, saveNote, saveNoteType, saveSettings, unburySessionCards } from '../persistence/collectionDb'
 import { DYNAMIC_LISTENING_DELAY_MS } from '../config'
 
 const deck: DeckRecord = { id: 'deck', name: 'Default', descriptionHtml: '' }
@@ -352,6 +352,20 @@ describe('corrective authoring, activation, and history integrity', () => {
     expect(restored.snapshot.cards.find((card) => card.id === second.id)?.archivedAt).toBeTruthy()
   })
 
+  it('keeps the canonical cloud identity stable across validated replacement', async () => {
+    const current = await seed()
+    const foreign = {
+      ...current,
+      metadata: { ...current.metadata, collectionId: 'foreign-backup-collection' },
+    }
+    const candidate = await parseFullBackup(new Uint8Array(await (await createFullBackup(foreign)).arrayBuffer()))
+    expect(candidate.report.canCommit).toBe(true)
+    await replaceCollection(candidate)
+    const restored = await getCollectionSnapshot({ testOverlay: false })
+    expect(restored.metadata.collectionId).toBe(current.metadata.collectionId)
+    expect(restored.metadata.createdAt).toBe(current.metadata.createdAt)
+  })
+
   it('isolates test reviews and activation from persistent cards/history byte-for-byte', async () => {
     await saveNoteType(noteType())
     const dormantNote = note(); dormantNote.fields[6] = ''
@@ -411,11 +425,19 @@ describe('validation and sandbox hardening', () => {
     const withHint = { ...noteType().templates[0]!, frontHtml: '<button id="reading-hint-button">Kana</button>' }
     expect(templateHasFirstKanaHint(withHint)).toBe(true)
     expect(templateHasFirstKanaHint(noteType().templates[0]!)).toBe(false)
-    const sandbox = buildSandboxDocument({ html: '<a href="https://example.com">open</a>', css: '', bridgeToken: 'x', mediaPayloads: new Map() })
+    const sandbox = buildSandboxDocument({
+      html: '<a href="https://example.com">open</a>',
+      css: '.bound{background:url("cover.png")}.remote{background:url("https://attacker.invalid/a.png")}.embedded{background:url("data:image/png;base64,eA==")}',
+      bridgeToken: 'x',
+      mediaPayloads: new Map([['cover.png', { mimeType: 'image/png', base64: 'eA==' }]]),
+    })
     const backSandbox = buildSandboxDocument({ html: '<audio></audio>', css: '', bridgeToken: 'x', mediaPayloads: new Map(), suppressProgrammaticAudio: true })
     expect(sandbox).toContain("send('external-link'")
     expect(sandbox).not.toContain('allow-popups')
     expect(sandbox).toContain("connect-src 'none'")
+    expect(sandbox).toContain('url("jlt-media://0")')
+    expect(sandbox).not.toContain('attacker.invalid')
+    expect(sandbox).toContain('url("data:image/png;base64,eA==")')
     expect(backSandbox).toContain('const suppressProgrammaticAudio = true')
   })
 })

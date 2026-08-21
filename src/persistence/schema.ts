@@ -16,6 +16,11 @@ export const STORES = {
   mediaAssets: 'mediaAssets',
   testCards: 'testCards',
   testReviewEvents: 'testReviewEvents',
+  syncState: 'syncState',
+  syncOutbox: 'syncOutbox',
+  syncConflicts: 'syncConflicts',
+  collectionCache: 'collectionCache',
+  syncMediaStage: 'syncMediaStage',
 } as const
 
 export type StoreName = (typeof STORES)[keyof typeof STORES]

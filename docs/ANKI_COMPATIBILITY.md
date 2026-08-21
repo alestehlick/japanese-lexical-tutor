@@ -17,7 +17,7 @@
 | HTML | ✓ |  |  | Raw source retained; rendered in sandbox |
 | CSS | ✓ |  |  | Shared note-type CSS retained and editable |
 | JavaScript | ✓ |  |  | Runs only inside an opaque-origin `allow-scripts` iframe; network/parent/application-state access is blocked |
-| Media | ✓ |  |  | APKG/user bytes in IndexedDB; Blob URLs at render time; hash/size validation |
+| Media | ✓ |  |  | APKG/user raw bytes in the IndexedDB offline cache and Cloudflare R2; Blob URLs only at runtime; hash/size validation |
 | Cloze |  | ✓ |  | Basic `{{cloze:Field}}`/`cN` display; full Anki cloze semantics are not reproduced |
 | Typed-answer constructs |  | ✓ |  | Basic `{{type:Field}}` input/result and bridge; full Anki comparison UI is not reproduced |
 | Field filters |  | ✓ |  | `text:` and `cloze:` supported; unknown filters are shown visibly |
@@ -32,7 +32,7 @@
 | External links |  | ✓ |  | HTTPS clicks are parent-mediated and protocol-validated; device popup behavior still requires Safari confirmation |
 | LaTeX rendering |  |  | ✓ | Source remains text but no LaTeX rendering pipeline is bundled |
 | Anki add-ons |  |  | ✓ | Add-on APIs are outside scope |
-| AnkiWeb sync |  |  | ✓ | Local-only by design |
+| AnkiWeb sync |  |  | ✓ | AnkiWeb protocol is not implemented; the shared no-login Cloudflare D1/R2 sync protocol is used instead |
 | Filtered-deck scheduling |  |  | ✓ | Raw `odid`/`odue` state is retained for audit, but filtered-deck behavior is not recreated and such cards cannot pass the exact live gate |
 
 Unsupported template constructs are never silently normalized into a claimed equivalent. The renderer displays a compatibility warning while the original template source remains editable and included in backups.

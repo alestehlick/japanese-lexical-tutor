@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .vite/
+.wrangler/
 coverage/
 *.local
 .env*
@@ -9,3 +10,5 @@ work/
 *.backup.json
 *.apkg
 *.zip
+playwright-report/
+test-results/

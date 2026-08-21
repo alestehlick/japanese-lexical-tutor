@@ -1,12 +1,17 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CollectionSnapshot } from '../collection/types'
 import { getCollectionSnapshot, replaceCollection, saveSettings } from '../persistence/collectionDb'
 import { backupFilename, createFullBackup, downloadBlob, parseFullBackup } from '../persistence/fullBackup'
+import { listSyncConflicts } from '../persistence/syncDb'
+import type { SyncConflictRecord } from '../cloud/types'
 
 export default function SettingsScreen(props: { snapshot: CollectionSnapshot; onBack: () => void; onChanged: () => Promise<void> }) {
   const input = useRef<HTMLInputElement>(null)
   const [settings, setLocalSettings] = useState(structuredClone(props.snapshot.settings))
   const [status, setStatus] = useState('')
+  const [conflicts, setConflicts] = useState<SyncConflictRecord[]>([])
+
+  useEffect(() => { void listSyncConflicts().then(setConflicts) }, [])
 
   async function exportBackup(prefix = 'japanese-lexical-tutor') {
     const snapshot = await getCollectionSnapshot({ includeMedia: true, testOverlay: false })
@@ -60,6 +65,7 @@ export default function SettingsScreen(props: { snapshot: CollectionSnapshot; on
       <section className="management-panel"><h2>Scheduler</h2><div className="form-grid"><label><span>Requested retention</span><input type="number" min="0.70" max="0.97" step="0.01" value={settings.requestedRetention} onChange={(event) => setLocalSettings({ ...settings, requestedRetention: event.target.valueAsNumber })} /></label><label><span>FSRS production fuzz</span><input value="Enabled" disabled /></label></div><p className="subtle">Imported per-card desired retention is used when present. Imported due state is preserved before the first web review.</p></section>
       <section className="management-panel"><h2>Media naming rules</h2><p>One rule per line. Supported tokens: <code>{'{stableId}'}</code>, <code>{'{cardId}'}</code>, and <code>{'{ext}'}</code>.</p><textarea className="source-editor" value={settings.mediaNamingRules.join('\n')} onChange={(event) => setLocalSettings({ ...settings, mediaNamingRules: event.target.value.split('\n').map((value) => value.trim()).filter(Boolean) })} /></section>
       <section className="management-panel"><h2>Installation state</h2><p><strong>{settings.installationMode}</strong> — {settings.installationReason}</p><p className="subtle">Live mode cannot be selected manually. It is granted only by the validation gate of an exact APKG migration or retained from a validated full backup.</p></section>
+      {conflicts.length > 0 && <section className="management-panel"><h2>Preserved sync conflicts</h2><p>Study is locked while these records remain unresolved. Reconnect and return Home to retry automatic compare-and-swap reconciliation; export a backup before further collection editing.</p>{conflicts.map((conflict) => <p className="report-error" key={conflict.id}><strong>{conflict.entityKey ?? conflict.kind}</strong> — {conflict.message}</p>)}</section>}
       <div className="form-actions settings-save"><button className="primary-action" type="button" onClick={() => void persist()}>Save settings</button></div>
       {status && <p className="management-status" role="status">{status}</p>}
     </main>

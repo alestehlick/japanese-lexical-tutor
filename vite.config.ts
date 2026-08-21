@@ -1,18 +1,18 @@
+import { cloudflare } from '@cloudflare/vite-plugin'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { defineConfig } from 'vitest/config'
 
-const repositoryBase = '/japanese-lexical-tutor/'
-
-export default defineConfig(({ command }) => ({
-  base: command === 'serve' ? '/' : repositoryBase,
+export default defineConfig(({ mode }) => ({
+  base: '/',
   optimizeDeps: {
     exclude: ['@bokuweb/zstd-wasm'],
   },
   plugins: [
     react(),
+    ...(mode === 'test' || process.env.VITE_E2E_LOCAL_ONLY === 'true' ? [] : [cloudflare()]),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: ['media/_Jap background-dark.png', 'icons/apple-touch-icon.png'],
       manifest: {
         name: 'Japanese Lexical Tutor',
@@ -46,7 +46,7 @@ export default defineConfig(({ command }) => ({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,json,png,mp3,ico,wasm}'],
+        globPatterns: ['**/*.{js,css,html,json,png,ico,wasm}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
@@ -56,6 +56,7 @@ export default defineConfig(({ command }) => ({
   test: {
     environment: 'node',
     setupFiles: ['./src/test/setup.ts'],
+    exclude: ['e2e/**', 'node_modules/**', 'dist/**'],
     sequence: { concurrent: false },
   },
 }))

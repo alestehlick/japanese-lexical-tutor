@@ -7,6 +7,16 @@ import type { CardRecord, DeckRecord, MediaAssetRecord, NoteRecord, NoteTypeReco
 
 const TEMPLATE_LOADING_DOCUMENT = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>html,body{width:100%;height:100%;margin:0;background:#17121d}</style></head><body></body></html>'
 
+function externalizeSandboxScripts(source: string): string {
+  const parsed = new DOMParser().parseFromString(source, 'text/html')
+  for (const script of parsed.querySelectorAll('script:not([src])')) {
+    const encoded = bytesToBase64(new TextEncoder().encode(script.textContent ?? ''))
+    script.textContent = ''
+    script.setAttribute('src', `data:text/javascript;base64,${encoded}`)
+  }
+  return `<!doctype html>${parsed.documentElement.outerHTML}`
+}
+
 export interface TemplateEvent {
   type: 'typed-answer-changed' | 'hint-used' | 'audio-played' | 'audio-error' | 'template-error' | 'template-ready' | 'external-link'
   detail: Record<string, unknown>
@@ -26,6 +36,7 @@ export function TemplateFrame(props: {
   const iframe = useRef<HTMLIFrameElement>(null)
   const bridgeToken = useId()
   const [srcDoc, setSrcDoc] = useState(TEMPLATE_LOADING_DOCUMENT)
+  const [documentVersion, setDocumentVersion] = useState(0)
   const onEvent = props.onEvent
   const template = props.noteType.templates.find((candidate) => candidate.id === props.card.templateId)
   const rendered = useMemo(() => template ? renderAnkiTemplate({
@@ -56,13 +67,20 @@ export function TemplateFrame(props: {
           // the queue and the reviewer replay path.
         }
       }
-      if (!cancelled) setSrcDoc(buildSandboxDocument({
-        html: rendered.html,
-        css: props.noteType.css,
-        bridgeToken,
-        mediaPayloads: payloads,
-        suppressProgrammaticAudio: props.side === 'back',
-      }))
+      if (!cancelled) {
+        const externalized = externalizeSandboxScripts(buildSandboxDocument({
+          html: rendered.html,
+          css: props.noteType.css,
+          bridgeToken,
+          mediaPayloads: payloads,
+          suppressProgrammaticAudio: true,
+        }))
+        setSrcDoc(externalized)
+        // WebKit and Chromium can retain the first opaque srcdoc document when
+        // a sandboxed iframe's attribute changes immediately after mounting.
+        // A keyed remount makes the new document an explicit navigation.
+        setDocumentVersion((version) => version + 1)
+      }
     })()
     return () => { cancelled = true }
   }, [bridgeToken, props.card, props.media, props.noteType.css, props.side, rendered, template])
@@ -101,6 +119,7 @@ export function TemplateFrame(props: {
         </div>
       )}
       <iframe
+        key={documentVersion}
         ref={iframe}
         className="template-frame"
         title={`${template.name} ${props.side}`}

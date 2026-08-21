@@ -14,6 +14,11 @@ import {
 } from './persistence/collectionDb'
 import { HomeScreen, type AppScreen } from './ui/HomeScreen'
 import { CollectionReviewer } from './ui/CollectionReviewer'
+import { CloudflareSyncTransport } from './cloud/cloudflare'
+import { CloudBootstrapDeferredError, SyncCoordinator } from './cloud/syncEngine'
+import type { SyncProgress } from './cloud/types'
+import { getSyncState, listSyncConflicts } from './persistence/syncDb'
+import { reviewerAudio } from './domain/reviewerAudio'
 
 const BrowseScreen = lazy(() => import('./ui/BrowseScreen'))
 const ImportAnkiScreen = lazy(() => import('./ui/ImportAnkiScreen'))
@@ -21,6 +26,7 @@ const NoteTypesScreen = lazy(() => import('./ui/NoteTypesScreen'))
 const MediaScreen = lazy(() => import('./ui/MediaScreen'))
 const SettingsScreen = lazy(() => import('./ui/SettingsScreen'))
 const NoteEditor = lazy(() => import('./ui/NoteEditor'))
+const syncCoordinator = new SyncCoordinator()
 
 async function loadDefaultSeed(): Promise<DefaultCollectionSeed> {
   const response = await fetch(`${import.meta.env.BASE_URL}data/default-collection.json`)
@@ -29,6 +35,7 @@ async function loadDefaultSeed(): Promise<DefaultCollectionSeed> {
 }
 
 function primeAudio(): void {
+  reviewerAudio.prime()
   try {
     const AudioContextClass = window.AudioContext ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (AudioContextClass) {
@@ -49,14 +56,28 @@ export default function App() {
   const [reviewCardId, setReviewCardId] = useState<string | null>(null)
   const [pendingTargetCardId, setPendingTargetCardId] = useState<string | null>(null)
   const [reviewedCount, setReviewedCount] = useState(0)
+  const [syncProgress, setSyncProgress] = useState<SyncProgress>({ phase: 'idle', completed: 0, total: 0, message: 'Connecting to Cloudflare' })
+  const [updateReady, setUpdateReady] = useState(() => Boolean((window as typeof window & { __jltUpdateReady?: boolean }).__jltUpdateReady))
+  const [syncConflictCount, setSyncConflictCount] = useState(0)
 
   const artworkStyle = useMemo(() => ({ '--artwork-url': `url("${mediaUrl('_Jap background-dark.png')}")` }) as React.CSSProperties, [])
+  const syncTransport = useMemo(() => import.meta.env.VITE_E2E_LOCAL_ONLY === 'true' ? null : new CloudflareSyncTransport(), [])
 
   const refresh = useCallback(async () => {
-    const fresh = await getCollectionSnapshot({ includeMedia: true })
+    const [fresh, conflicts] = await Promise.all([
+      getCollectionSnapshot({ includeMedia: true }),
+      listSyncConflicts(),
+    ])
     setSnapshot(fresh)
+    setSyncConflictCount(conflicts.length)
     return fresh
   }, [])
+
+  const syncNow = useCallback(async () => {
+    if (!syncTransport) return refresh()
+    await syncCoordinator.run(syncTransport, setSyncProgress)
+    return refresh()
+  }, [refresh, syncTransport])
 
   useEffect(() => {
     void (async () => {
@@ -64,19 +85,53 @@ export default function App() {
         const seed = await loadDefaultSeed()
         await initializeCollection(seed)
         await unburySessionCards('all')
-        await refresh()
+        if (!syncTransport) {
+          await refresh()
+        } else try {
+          await syncNow()
+        } catch (error) {
+          if (error instanceof CloudBootstrapDeferredError) {
+            await refresh()
+            setReady(true)
+            return
+          }
+          const state = await getSyncState()
+          if (!state || state.userId !== syncTransport.userId) throw new Error('Connect this device once to install the shared Cloudflare collection.', { cause: error })
+          setSyncProgress({
+            phase: navigator.onLine === false ? 'offline' : 'error', completed: 0, total: 0,
+            message: error instanceof Error ? error.message : 'Cloudflare sync is temporarily unavailable.',
+          })
+          await refresh()
+        }
         setReady(true)
       } catch (error) {
         setFatalError(error instanceof Error ? error.message : 'The tutor could not start.')
       }
     })()
-  }, [refresh])
+  }, [refresh, syncNow, syncTransport])
 
   useEffect(() => {
     if (!ready || screen !== 'home') return
-    const timer = window.setInterval(() => void refresh(), 30_000)
-    return () => window.clearInterval(timer)
-  }, [ready, refresh, screen])
+    const synchronize = () => void syncNow().catch((error) => setSyncProgress({
+      phase: error instanceof CloudBootstrapDeferredError ? 'idle' : navigator.onLine === false ? 'offline' : 'error', completed: 0, total: 0,
+      message: error instanceof Error ? error.message : 'Cloud sync is temporarily unavailable.',
+    }))
+    const timer = window.setInterval(synchronize, 120_000)
+    const visible = () => { if (document.visibilityState === 'visible') synchronize() }
+    window.addEventListener('online', synchronize)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('online', synchronize)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [ready, screen, syncNow])
+
+  useEffect(() => {
+    const readyForUpdate = () => setUpdateReady(true)
+    window.addEventListener('jlt-pwa-update-ready', readyForUpdate)
+    return () => window.removeEventListener('jlt-pwa-update-ready', readyForUpdate)
+  }, [])
 
   const loadNext = useCallback((collection: CollectionSnapshot, previousNoteId: string | null, pending: string | null) => {
     const selection = selectNextCard({ cards: collection.cards, notes: collection.notes, now: new Date(), lastNoteId: previousNoteId, pendingTargetCardId: pending })
@@ -92,10 +147,25 @@ export default function App() {
     }
     if (next === 'review') {
       if (!snapshot || (snapshot.settings.installationMode !== 'test' && snapshot.settings.installationMode !== 'live')) return
+      if (snapshot.settings.installationMode !== 'test' && (await listSyncConflicts()).length) {
+        setStatus('Study is locked until the preserved cross-device conflict is resolved by synchronization.')
+        return
+      }
+      let current = snapshot
+      if (syncTransport && snapshot.settings.installationMode !== 'test' && navigator.onLine !== false) {
+        setStatus('Checking the canonical collection before study…')
+        try {
+          current = await syncNow()
+          setStatus('')
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : 'The canonical collection could not be checked.')
+          return
+        }
+      }
       primeAudio()
       setReviewedCount(0)
       setPendingTargetCardId(null)
-      loadNext(snapshot, null, null)
+      loadNext(current, null, null)
     }
     setScreen(next)
   }
@@ -130,6 +200,12 @@ export default function App() {
       const fresh = await refresh()
       setReviewedCount((value) => value + 1)
       loadNext(fresh, before.noteId, pendingTargetCardId)
+      if (syncTransport && mode === 'live' && navigator.onLine !== false) {
+        void syncNow().catch((error) => setSyncProgress({
+          phase: 'error', completed: 0, total: 0,
+          message: error instanceof Error ? error.message : 'Cloudflare sync is temporarily unavailable.',
+        }))
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'The review could not be saved.')
     }
@@ -156,12 +232,20 @@ export default function App() {
   const managementProps = {
     snapshot,
     onBack: () => void navigate('home'),
-    onChanged: async () => { await refresh() },
+    onChanged: async () => {
+      const fresh = await refresh()
+      if (syncTransport && fresh.settings.installationMode !== 'test' && navigator.onLine !== false) {
+        await syncNow().catch((error) => setSyncProgress({
+          phase: error instanceof CloudBootstrapDeferredError ? 'idle' : 'error', completed: 0, total: 0,
+          message: error instanceof Error ? error.message : 'Cloud sync is temporarily unavailable.',
+        }))
+      }
+    },
   }
 
   return (
     <div className="app" style={artworkStyle}>
-      {screen === 'home' && <HomeScreen due={due} counts={{ notes: snapshot.notes.filter((note) => !note.archivedAt).length, cards: snapshot.cards.filter((card) => !card.archivedAt).length }} settings={snapshot.settings} onNavigate={(next) => void navigate(next)} onTestMode={beginTest} onLeaveTest={discardTest} />}
+      {screen === 'home' && <HomeScreen due={due} counts={{ notes: snapshot.notes.filter((note) => !note.archivedAt).length, cards: snapshot.cards.filter((card) => !card.archivedAt).length }} settings={snapshot.settings} syncMessage={syncProgress.message} syncPhase={syncProgress.phase} syncConflictCount={syncConflictCount} onNavigate={(next) => void navigate(next)} onTestMode={beginTest} onLeaveTest={discardTest} />}
       {screen === 'review' && reviewCard && reviewNote && reviewNoteType && (
         <CollectionReviewer
           key={reviewCard.id}
@@ -198,6 +282,7 @@ export default function App() {
         {screen === 'media' && <MediaScreen {...managementProps} />}
         {screen === 'settings' && <SettingsScreen {...managementProps} />}
       </Suspense>
+      {updateReady && screen !== 'review' && <div className="update-ready" role="status"><span>An app update is ready.</span><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('jlt-pwa-apply-update'))}>Update now</button></div>}
       {status && <div className="global-status" role="alert">{status}</div>}
     </div>
   )
