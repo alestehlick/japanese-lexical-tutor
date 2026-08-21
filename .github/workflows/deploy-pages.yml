@@ -1,6 +1,7 @@
-name: Build and deploy GitHub Pages
+name: Test, build, and deploy GitHub Pages
 
 on:
+  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -21,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v2
         with:
-          version: latest
+          version: 2.115.0
           github-token: ${{ github.token }}
       - run: supabase db start
       - run: supabase db lint --local
@@ -46,6 +47,7 @@ jobs:
           cache: pnpm
       - uses: actions/configure-pages@v5
       - name: Require private cloud configuration
+        if: github.event_name != 'pull_request'
         run: test -n "$VITE_SUPABASE_URL" && test -n "$VITE_SUPABASE_PUBLISHABLE_KEY"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
@@ -59,6 +61,7 @@ jobs:
           path: dist
 
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
