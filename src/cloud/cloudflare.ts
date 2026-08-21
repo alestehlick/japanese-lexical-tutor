@@ -10,9 +10,9 @@ import type {
 } from './types'
 
 const SHARED_COLLECTION_OWNER = 'shared-cloudflare'
-// Five worst-case entity transactions stay below D1's 50-query free-plan
-// invocation limit while keeping first-device uploads reasonably fast.
-const MUTATIONS_PER_REQUEST = 5
+// The Worker combines ten entity mutations into one guarded transaction that
+// stays below D1's 50-query free-plan invocation limit.
+const MUTATIONS_PER_REQUEST = 10
 const PARALLEL_MUTATION_REQUESTS = 6
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -47,8 +47,22 @@ export class CloudflareSyncTransport implements CloudSyncTransport {
 
   async applyMutations(collectionId: string, deviceId: string, mutations: CloudMutation[]): Promise<CloudMutationResult[]> {
     const results: CloudMutationResult[] = []
-    const requests = Array.from({ length: Math.ceil(mutations.length / MUTATIONS_PER_REQUEST) }, (_, index) =>
-      mutations.slice(index * MUTATIONS_PER_REQUEST, (index + 1) * MUTATIONS_PER_REQUEST))
+    const requests: CloudMutation[][] = []
+    let entityBatch: CloudMutation[] = []
+    const flushEntities = () => {
+      if (entityBatch.length) requests.push(entityBatch)
+      entityBatch = []
+    }
+    for (const mutation of mutations) {
+      if (mutation.kind !== 'entity') {
+        flushEntities()
+        requests.push([mutation])
+        continue
+      }
+      entityBatch.push(mutation)
+      if (entityBatch.length === MUTATIONS_PER_REQUEST) flushEntities()
+    }
+    flushEntities()
     let index = 0
     while (index < requests.length) {
       const waveRequests: CloudMutation[][] = []

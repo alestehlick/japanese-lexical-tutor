@@ -54,7 +54,7 @@ describe('Cloudflare collection foundation', () => {
       baseRevision: 0, payload: { id: `note-${index}` }, deleted: false,
     }))
     const results = await new CloudflareSyncTransport().applyMutations('collection', 'device', mutations)
-    expect(batchSizes).toEqual([5, 5, 2])
+    expect(batchSizes).toEqual([10, 2])
     expect(results.map((result) => result.mutationId)).toEqual(mutations.map((mutation) => mutation.mutationId))
   })
 })

@@ -109,6 +109,72 @@ async function applyEntity(env: Env, collectionId: string, deviceId: string, mut
   }
 }
 
+async function applyEntityGroup(env: Env, collectionId: string, deviceId: string, mutations: EntityMutation[]): Promise<CloudMutationResult[]> {
+  const mutationIds = JSON.stringify(mutations.map((mutation) => mutation.mutationId))
+  const entityKeys = JSON.stringify(mutations.map((mutation) => ({ entityType: mutation.entityType, entityId: mutation.entityId })))
+  const [receiptRows, entityRows] = await Promise.all([
+    env.DB.prepare(`SELECT mutation_id, result FROM jlt_mutation_receipts
+      WHERE collection_id = ? AND mutation_id IN (SELECT value FROM json_each(?))`)
+      .bind(collectionId, mutationIds).all<{ mutation_id: string; result: string }>(),
+    env.DB.prepare(`SELECT entity_type, entity_id, revision, payload, deleted, updated_at FROM jlt_entities current
+      JOIN json_each(?) incoming ON current.entity_type = json_extract(incoming.value, '$.entityType')
+        AND current.entity_id = json_extract(incoming.value, '$.entityId') WHERE current.collection_id = ?`)
+      .bind(entityKeys, collectionId).all<EntityRow>(),
+  ])
+  const existing = new Map(receiptRows.results.map((row) => [row.mutation_id, JSON.parse(row.result) as CloudMutationResult]))
+  const serverEntities = new Map(entityRows.results.map((row) => [`${row.entity_type}:${row.entity_id}`, entity(row)]))
+  const timestamp = now()
+  const results: CloudMutationResult[] = []
+  const statements: D1PreparedStatement[] = []
+  const appliedMutationIds: string[] = []
+
+  for (const mutation of mutations) {
+    const prior = existing.get(mutation.mutationId)
+    if (prior) {
+      results.push(prior.status === 'applied' ? { ...prior, status: 'duplicate' } : prior)
+      continue
+    }
+    const serverEntity = serverEntities.get(`${mutation.entityType}:${mutation.entityId}`)
+    const currentRevision = serverEntity?.revision ?? 0
+    if (currentRevision !== mutation.baseRevision) {
+      const result: CloudMutationResult = { mutationId: mutation.mutationId, status: 'conflict', message: 'Entity revision changed on another device.', ...(serverEntity ? { serverEntity } : {}) }
+      results.push(result)
+      statements.push(env.DB.prepare('INSERT INTO jlt_mutation_receipts(collection_id, mutation_id, device_id, result, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(collectionId, mutation.mutationId, deviceId, JSON.stringify(result), timestamp))
+      continue
+    }
+    const revision = currentRevision + 1
+    const result: CloudMutationResult = { mutationId: mutation.mutationId, status: 'applied', revision }
+    const guardId = `${collectionId}:${mutation.mutationId}`
+    results.push(result)
+    appliedMutationIds.push(mutation.mutationId)
+    statements.push(
+      env.DB.prepare(`INSERT INTO jlt_mutation_guards(id, ok) SELECT ?, CASE WHEN COALESCE((SELECT revision FROM jlt_entities
+        WHERE collection_id = ? AND entity_type = ? AND entity_id = ?), 0) = ? THEN 1 ELSE 0 END`)
+        .bind(guardId, collectionId, mutation.entityType, mutation.entityId, mutation.baseRevision),
+      env.DB.prepare(`INSERT INTO jlt_entities(collection_id, entity_type, entity_id, revision, payload, deleted, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(collection_id, entity_type, entity_id) DO UPDATE SET revision = excluded.revision, payload = excluded.payload, deleted = excluded.deleted, updated_at = excluded.updated_at`)
+        .bind(collectionId, mutation.entityType, mutation.entityId, revision, JSON.stringify(mutation.payload), mutation.deleted ? 1 : 0, timestamp),
+      env.DB.prepare(`INSERT INTO jlt_changes(collection_id, change_type, entity_type, entity_id, revision, payload, deleted, created_at) VALUES (?, 'entity', ?, ?, ?, ?, ?, ?)`)
+        .bind(collectionId, mutation.entityType, mutation.entityId, revision, JSON.stringify(mutation.payload), mutation.deleted ? 1 : 0, timestamp),
+      env.DB.prepare('INSERT INTO jlt_mutation_receipts(collection_id, mutation_id, device_id, result, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(collectionId, mutation.mutationId, deviceId, JSON.stringify(result), timestamp),
+    )
+  }
+  if (!statements.length) return results
+  statements.push(env.DB.prepare('UPDATE jlt_collections SET updated_at = ? WHERE id = ?').bind(timestamp, collectionId))
+  if (appliedMutationIds.length) {
+    statements.push(env.DB.prepare(`DELETE FROM jlt_mutation_guards WHERE id IN
+      (SELECT ? || ':' || value FROM json_each(?))`).bind(collectionId, JSON.stringify(appliedMutationIds)))
+  }
+  try {
+    await env.DB.batch(statements)
+    return results
+  } catch {
+    throw new Error('Entity group changed concurrently; retry synchronization.')
+  }
+}
+
 async function applyReview(env: Env, collectionId: string, deviceId: string, mutation: ReviewBatchMutation): Promise<CloudMutationResult> {
   const timestamp = now()
   const revision = mutation.baseRevision + 1
@@ -229,8 +295,13 @@ async function syncApi(request: Request, env: Env, url: URL): Promise<Response> 
     if (!bounded(value.collectionId, 128) || !bounded(value.deviceId, 128) || !Array.isArray(value.mutations) || value.mutations.length > 250) return fail('Invalid mutation request.')
     const collection = await currentCollection(env.DB)
     if (!collection || collection.id !== value.collectionId) return fail('Collection not found.', 404)
-    const results: CloudMutationResult[] = []
-    for (const mutation of value.mutations as CloudMutation[]) results.push(await applyMutation(env, value.collectionId, value.deviceId, mutation))
+    const mutations = value.mutations as CloudMutation[]
+    const results = mutations.every((mutation) => isObject(mutation) && validEntityMutation(mutation))
+      ? await applyEntityGroup(env, value.collectionId, value.deviceId, mutations as EntityMutation[])
+      : []
+    if (!results.length && mutations.length) {
+      for (const mutation of mutations) results.push(await applyMutation(env, value.collectionId, value.deviceId, mutation))
+    }
     return json(results)
   }
   if (request.method === 'GET' && url.pathname === '/api/sync/changes') {
