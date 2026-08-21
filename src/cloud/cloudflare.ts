@@ -13,6 +13,7 @@ const SHARED_COLLECTION_OWNER = 'shared-cloudflare'
 // Five worst-case entity transactions stay below D1's 50-query free-plan
 // invocation limit while keeping first-device uploads reasonably fast.
 const MUTATIONS_PER_REQUEST = 5
+const PARALLEL_MUTATION_REQUESTS = 6
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -46,11 +47,28 @@ export class CloudflareSyncTransport implements CloudSyncTransport {
 
   async applyMutations(collectionId: string, deviceId: string, mutations: CloudMutation[]): Promise<CloudMutationResult[]> {
     const results: CloudMutationResult[] = []
-    for (let index = 0; index < mutations.length; index += MUTATIONS_PER_REQUEST) {
-      results.push(...await api<CloudMutationResult[]>('/api/sync/mutations', {
-        method: 'POST',
-        body: JSON.stringify({ collectionId, deviceId, mutations: mutations.slice(index, index + MUTATIONS_PER_REQUEST) }),
-      }))
+    const requests = Array.from({ length: Math.ceil(mutations.length / MUTATIONS_PER_REQUEST) }, (_, index) =>
+      mutations.slice(index * MUTATIONS_PER_REQUEST, (index + 1) * MUTATIONS_PER_REQUEST))
+    let index = 0
+    while (index < requests.length) {
+      const waveRequests: CloudMutation[][] = []
+      const entityKeys = new Set<string>()
+      while (index < requests.length && waveRequests.length < PARALLEL_MUTATION_REQUESTS) {
+        const batch = requests[index]!
+        const batchKeys = batch.flatMap((mutation) => mutation.kind === 'entity'
+          ? [`${mutation.entityType}:${mutation.entityId}`]
+          : mutation.kind === 'review_batch' ? [`card:${mutation.cardId}`] : [])
+        if (waveRequests.length && batchKeys.some((key) => entityKeys.has(key))) break
+        batchKeys.forEach((key) => entityKeys.add(key))
+        waveRequests.push(batch)
+        index += 1
+      }
+      const wave = await Promise.all(waveRequests.map((batch) =>
+        api<CloudMutationResult[]>('/api/sync/mutations', {
+          method: 'POST',
+          body: JSON.stringify({ collectionId, deviceId, mutations: batch }),
+        })))
+      results.push(...wave.flat())
     }
     return results
   }

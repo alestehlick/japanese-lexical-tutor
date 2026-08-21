@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import initSqlJs from 'sql.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CloudflareSyncTransport } from '../cloud/cloudflare'
+import type { CloudMutation } from '../cloud/types'
 
 describe('Cloudflare collection foundation', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -39,5 +40,21 @@ describe('Cloudflare collection foundation', () => {
     expect(() => db.run("UPDATE jlt_review_events SET payload = '{\"changed\":true}' WHERE event_id = 'event'")).toThrow(/immutable/i)
     expect(db.exec('SELECT count(*) AS count FROM jlt_review_events')[0]?.values[0]?.[0]).toBe(1)
     db.close()
+  })
+
+  it('keeps D1 requests bounded while preserving mutation result order', async () => {
+    const batchSizes: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as { mutations: CloudMutation[] }
+      batchSizes.push(request.mutations.length)
+      return Response.json(request.mutations.map((mutation) => ({ mutationId: mutation.mutationId, status: 'applied' })))
+    }))
+    const mutations: CloudMutation[] = Array.from({ length: 12 }, (_, index) => ({
+      kind: 'entity', mutationId: `mutation-${index}`, entityType: 'note', entityId: `note-${index}`,
+      baseRevision: 0, payload: { id: `note-${index}` }, deleted: false,
+    }))
+    const results = await new CloudflareSyncTransport().applyMutations('collection', 'device', mutations)
+    expect(batchSizes).toEqual([5, 5, 2])
+    expect(results.map((result) => result.mutationId)).toEqual(mutations.map((mutation) => mutation.mutationId))
   })
 })
