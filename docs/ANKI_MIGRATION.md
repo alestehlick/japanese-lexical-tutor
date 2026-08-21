@@ -8,7 +8,7 @@ The importer preserves Anki collection state, but preservation and a faithful li
 - `test`: cards and review events are copied to isolated disposable stores. Leaving Test deletes them.
 - `live`: permanent review history is enabled only after the exact validation gate passes. It cannot be selected manually.
 
-The bundled Vocabulary Japanese v2.3 APKG has 500 notes, 918 cards, 153 media files, and zero review-log rows. It is a faithful content source but not a faithful replacement for a mature personal Anki schedule, so it remains `unmigrated`.
+The public starter data has 500 notes and 918 cards but no personal audio or review history. It is useful for disposable reviewer testing, not as a mature learner migration, so it remains `unmigrated` and is never allowed to seed a new private cloud collection.
 
 ## Fidelity report
 
@@ -27,7 +27,7 @@ Before the first web grade, the imported queue/type, raw `due`, new-card positio
 
 ## Operational safety
 
-Parsing and validation are local and non-mutating. Replacement begins with a downloadable full safety backup and then uses one IndexedDB transaction. Keep the original APKG and safety backup until due dates and representative mature cards have been compared with the live Anki profile.
+Parsing and validation are local and non-mutating. Replacement begins with a downloadable full safety backup and then uses one coarse-cache IndexedDB transaction. The first exact live import creates the account's canonical collection; immutable cloud history cannot be erased by restoring an older backup. Keep the original APKG and safety backup until due dates and representative mature cards have been compared with the live Anki profile and the physical-iPad gate has passed.
 
 Packages using unsupported scheduler/config encodings may still be imported for authoring and Test mode, but they will not pass the live gate. See [Anki compatibility](ANKI_COMPATIBILITY.md) for the format boundary.
 

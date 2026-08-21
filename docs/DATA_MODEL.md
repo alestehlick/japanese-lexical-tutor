@@ -1,44 +1,50 @@
 # Data model
 
-## IndexedDB schema 3
+## IndexedDB schema 6
 
 | Store | Key | Purpose |
 | --- | --- | --- |
-| `decks` | app deck ID | Name, description, Anki identity, raw deck data, imported FSRS config |
-| `noteTypes` | app note-type ID | Ordered durable fields/templates, raw HTML/CSS/config, optional learning roles |
-| `notes` | app note ID | Arbitrary HTML-preserving fields, tags, GUID/Anki ID, StableID when present |
-| `cards` | app card ID | Note/template/deck reference, Anki ID, independent due/FSRS state plus separate user suspension, imported Anki burial, app-session burial, pedagogical dormancy, and prompt-media overlays |
-| `reviewEvents` | event ID | Ordered imported reviews and immutable native reviews with distinct provenance |
-| `activations` | activation ID | Auditable targeted Listening requests and +15-minute due time |
-| `mediaAssets` | content hash ID | Filename, MIME, byte size, SHA-256, Blob, provenance, match bindings |
-| `settings` | `settings` | Retention, typing, naming rules, fuzz declaration, installation mode |
-| `metadata` | `collection` | Schema/collection identity and source-package fidelity |
-| `migrations` | migration ID | Applied schema transitions and preservation notes |
-| `testCards` | card ID | Disposable copy of cards used only in Test mode |
-| `testReviewEvents` | event ID | Disposable Test-mode reviews |
+| `collectionCache` | collection store name | Coarse arrays for decks, note types, notes, cards, media bytes, history, activations, settings, metadata, migrations, and disposable Test state |
+| `syncState` | `cloud` | Account/collection/device identity, incremental cursor, entity revisions/hashes, known immutable event IDs |
+| `syncOutbox` | mutation UUID | Durable ordered entity, history, or atomic card+review mutations |
+| `syncConflicts` | conflict ID | Preserved local/server payloads and review events awaiting automatic or operator resolution |
+| `syncMediaStage` | account/collection/batch ID | Verified raw media bytes for resumable fresh-device bootstrap |
 
-The Phase 1 stores remain readable during migration so their scheduler states and review events can be mapped into generic cards. They are not silently discarded.
+The older entity-per-row and Phase 1 stores remain in the database only as migration sources. Schema 5 packs an existing collection into the coarse cache without changing any entity. Schema 6 adds resumable private-media staging. Media bytes are persisted as `ArrayBuffer` and reconstructed as `Blob` at the application boundary because WebKit cannot reliably clone `Blob` into IndexedDB.
 
-## Identity and generation
+## Supabase schema
 
-Imported Anki note/card IDs and GUIDs are retained as strings. App IDs are namespaced to avoid collisions. User-created card IDs are deterministic from note ID plus durable template ID; template rename, reorder, note edits, field reorder, and CSS edits therefore preserve card identity. Removing a reviewed template or note archives the necessary note/template/card identities. It disappears from active study while immutable review events retain valid references.
+| Table | Key | Purpose |
+| --- | --- | --- |
+| `jlt_collections` | collection UUID | Exactly one owner, bootstrap completion, generation |
+| `jlt_entities` | collection/type/entity ID | JSON payload, tombstone, monotonically increasing revision |
+| `jlt_review_events` | collection/event ID | Immutable review payload and indexed card/time |
+| `jlt_changes` | global sequence | Owner-filtered incremental entity/review feed |
+| `jlt_mutation_receipts` | collection/mutation ID | Idempotent result for every applied, conflicted, or rejected mutation |
 
-Prompt-required and supplementary media are stored separately. Only absent prompt media blocks actionability. The missing-media list is an operational overlay and never replaces due, interval, memory, repetitions, lapses, suspension, burial, or dormancy.
+The private `jlt-media` bucket stores content-addressed objects. Browser clients can select and insert only beneath their authenticated UID and cannot update or delete objects.
 
-Vocabulary Japanese uses optional `StableID` plus `print_to_sound`, `listening_to_lexeme`, and `anchored_production` template roles. Each generated card stores its own due and FSRS state; there is no note-level strength.
+## Identity and independent schedules
 
-Normal edits preserve schedules by durable identity. Materially changing what an existing template asks is a user decision: the app does not attempt semantic analysis, so the author should deliberately use Browse's reset operation when the retrieval task has genuinely changed.
+Imported Anki note/card IDs and GUIDs are retained as strings. User-created card IDs are deterministic from note ID plus durable template ID. Template rename/reorder, note edits, field reorder, and CSS edits preserve card identity. Removing notes or templates archives entities so existing immutable review references remain valid.
 
-## Scheduling and review history
+Every card has its own due time and FSRS state. `print_to_sound`, `listening_to_lexeme`, and `anchored_production` siblings never share a note-level strength. Operational overlays are independent:
 
-An imported card retains queue/type, raw due value, interval, ease, repetitions, lapses, remaining steps, original deck/due, flags, raw card data, memory stability/difficulty, desired retention, decay, last-review time, and custom data when present. If an older/current package has valid FSRS memory state but omits card-data `lrt`, the effective last-review time is recovered from the latest rated revlog entry that affects scheduling; manual/reschedule and non-rescheduling cram rows are not treated as reviews. Native FSRS state is added only after a web review.
+- `userSuspended` — explicit learner control;
+- `importedBuried` — Anki burial retained for audit/actionability;
+- `sessionBuried` — temporary app sibling control;
+- `dormantByPedagogy` — adaptive Listening not yet activated;
+- `missingPromptMedia` — required prompt cannot be presented;
+- `supplementaryMedia` — answer/reinforcement media, never a prompt blocker.
 
-Anki `queue` determines the storage meaning of `due`: new-card position for queue 0, Unix timestamp for queue 1, and scheduler-day number for queues 2/3. Card `type` is used with the queue to validate the state, and negative queues retain the underlying semantics inferred from type/due while suspension or imported burial remains an overlay. The raw due/effective due and scheduler timing metadata are retained until the first native review; new-card positions are kept as positions rather than fabricated timestamps. Filtered-deck `odid`/`odue` is retained but blocks exact live migration.
+## Scheduling and history
 
-Imported review rows retain Anki review IDs and remain distinguishable from `web_live`, `web_test`, and migrated Phase 1 events. Native events store note/type/template/card identities, presentation/reveal/grade timestamps, scheduler before/after, next due, rating, typing assessment, hints, assistance, modality, and learning role.
+Imported cards retain type, queue, raw/effective due, interval, ease, repetitions, lapses, remaining steps, original deck/due, flags, raw card data, stability, difficulty, desired retention, decay, last-review time, and custom data. New positions, intraday timestamps, and scheduler-day values remain distinct. Filtered-deck state is preserved but cannot pass the exact live gate.
 
-Test mode copies scheduling cards and writes reviewer grades/activations only to disposable test stores. Note/note-type authoring, deck assignment, and flags remain explicit persistent collection edits; persistent scheduling mutations (suspend/bury/due/forget) are rejected while Test mode is active.
+Imported history stays distinguishable from `web_live`, `web_test`, and `phase1_migration`. A native event records card/note/type/template identity, learning role, presentation/reveal/grade timestamps, latency, rating, scheduler before/after, next due, typed assessment, hints, assistance, and modality.
+
+Test mode copies only scheduling cards into disposable cache arrays. Test events never enter the outbox or cloud. Persistent scheduling mutation is rejected while Test mode is active.
 
 ## Full backup version 2
 
-The backup is a ZIP containing `manifest.json` and numbered media payloads. The manifest includes all collection stores listed above, including raw authoring source, scheduler state, review history, settings, semantic roles, activations, and migration metadata. Each media payload is checked against filename, byte size, and SHA-256 before a validated atomic restore.
+The ZIP backup contains `manifest.json` plus numbered media members. It includes raw authoring source, schedules, immutable history, settings, semantic roles, activations, and migrations. Restore validates all references, byte sizes, and SHA-256 hashes before atomic replacement. Cloud history remains append-only: restoring an older backup cannot erase later canonical review events, which are recovered on the next full reconciliation.

@@ -1,40 +1,54 @@
 # Architecture
 
-## Collection boundary
+## Product boundary
 
-The durable model is generic:
+The durable learning model is generic:
 
 ```text
 Deck
-Note Type → ordered Fields + ordered Card Templates + shared CSS
+Note Type → ordered Fields + ordered Templates + shared CSS
 Note      → arbitrary field values + tags + source identity
-Card      → Note + Template + Deck + independent scheduler state + orthogonal operational overlays
+Card      → Note + Template + Deck + independent FSRS state + operational overlays
 ```
 
-`StableID` and the Japanese learning roles are optional semantic annotations. They activate Vocabulary Japanese behaviors without becoming requirements for arbitrary note types.
+`StableID` and the three Japanese learning roles are optional semantic annotations. They enable Vocabulary Japanese behavior without making arbitrary imported note types invalid.
 
-The application separates five concerns: collection persistence and schema migration; APKG/backup decoding and validation; Anki-like template rendering inside an opaque-origin sandbox; due-card selection and explicit interventions; and FSRS preview/application plus immutable review events.
+The iPad reviewer is the primary runtime. Collection management is lazy-loaded; the reviewer, queue, scheduler, media playback, and offline commit path stay in the main bundle.
 
-## Import and replacement
+## Private cloud and offline cache
 
-APKG ZIP, zstd, protobuf, and SQLite decoding all run in the browser. The importer creates an in-memory `CollectionSnapshot`, validates references, identities, field counts/order, due/scheduler state, review chronology, media hashes, and missing-media state, and produces a visible report. It never writes incrementally.
+Supabase is the canonical store. One authenticated user owns exactly one `jlt_collections` row. Owner-scoped JSON entities store notes, cards, FSRS state, settings, activation state, migration metadata, and content-addressed media metadata. Review rows are append-only. Private Storage contains media at `user/collection/hash/id` paths.
 
-Commit starts by downloading a full safety backup, then clears and writes all collection stores in one IndexedDB transaction. A parse, validation, or transaction failure leaves the installed collection intact.
+IndexedDB is the complete offline working cache, not a second authority. Schema 6 stores each collection entity set as one coarse cache record, avoiding Safari's severe per-row write overhead while keeping review commits atomic. Sync state, the durable outbox, conflict quarantine, and resumable private-media staging use separate stores.
 
-## Template isolation
+On a fresh device, the app authenticates, downloads the complete authoritative snapshot, verifies every media byte count and SHA-256, validates the reconstructed collection, and atomically switches the local cache. Verified media batches are staged durably so a connection loss resumes rather than restarts the transfer.
 
-Raw front/back HTML and shared CSS remain editable strings. Rendering supports ordinary fields, conditional/inverse blocks, `FrontSide`, special fields, `text:`, basic `type:`, and basic cloze substitution. Unsupported filters are visible rather than silently rewritten.
+Routine sync uses a lightweight collection identity check and incremental change cursor. A full snapshot is reserved for fresh-device bootstrap, missing-history recovery, and review-conflict rebase.
 
-Each rendered card uses an iframe with `sandbox="allow-scripts"` and no `allow-same-origin` or popup escape rights. Its CSP blocks network connections and frames; media is resolved to Blob URLs. Imported JavaScript can manipulate its document but cannot read parent DOM, parent IndexedDB, application state, or arbitrary network APIs. HTTPS link clicks are sent through the narrow bridge and validated/opened by the parent.
+## Offline review transaction
 
-The injected bridge accepts only token-scoped template-ready, typed-answer, hint, audio, and error events. Grading, scheduler state, navigation, and IndexedDB remain app-owned.
+A grade atomically compares the current cached card with the presented state, writes the next independent FSRS state, appends a unique immutable event, and updates collection metadata. The next sync derives an outbox mutation. Server-side `jlt_apply_sync_batch` atomically compares the card revision, appends all events, updates the card, writes change-log entries, and stores an idempotency receipt.
 
-## Queue and scheduler
+If two devices review the same card, the losing mutation is quarantined. The client reloads the latest server card, replays the local ratings in timestamp order using the same FSRS configuration, and submits a new compare-and-swap batch. Neither review event is discarded. Ordinary entity conflicts are retried on the latest revision; rejected or structurally unresolvable conflicts remain visible and lock live study.
 
-Cards are ordered by due time. There is no arbitrary Print/Listening/Production rotation. Immediate siblings are avoided when another due note exists. A dormant Listening card can receive an explicit +15-minute target and is promoted once due; one unrelated card can interpose to avoid an immediate sibling. An already-active or mature Listening card is a no-op, and a user-suspended sibling is never silently activated. User suspension, imported Anki burial, app-session burial, pedagogical dormancy, and missing prompt media are independent non-actionable overlays. Session cleanup clears only app-session burial; imported burial remains until explicitly unburied.
+## APKG import and backup replacement
 
-FSRS remains the scheduling kernel. Production fuzz is enabled; deterministic tests inject `enableFuzz: false`. Before the first web grade, Anki queue/due semantics remain explicit: new positions, intraday timestamps, and scheduler-day due values are kept distinct, with scheduler-day actionability recomputed from Anki's collection timing rather than frozen into an import-time timestamp. Filtered-deck state is preserved for audit but is not accepted as exact migration. Imported due/memory state remains untouched before the first web grade. That grade transitions the card to native serialized `ts-fsrs` state using imported retention/weights when available.
+ZIP, zstd, protobuf, SQLite/WASM, and validation run locally. The importer creates an in-memory `CollectionSnapshot` and validates references, identities, field order, queue/due meaning, scheduler state, history chronology, FSRS parameters, media hashes, and live eligibility before writing.
 
-## Offline deployment
+Commit first downloads a safety backup, then replaces the coarse collection-cache records in one IndexedDB transaction. Parse, validation, or transaction failure leaves the installed collection unchanged. An account with no cloud collection cannot seed the bundled unmigrated starter; only an exact live APKG can create the canonical collection.
 
-The main study path is compact; Browse, import, media, note editing, note types, backup, and settings are lazy chunks. The service worker precaches application assets, default collection data, media, SQLite WebAssembly, and PWA icons. Private state stays in IndexedDB; no server or account is required.
+## Template and media isolation
+
+Each card uses an iframe with `sandbox="allow-scripts"` and no same-origin, forms, navigation, downloads, or popup privileges. Its CSP blocks connections, frames, and unbound resources. Imported inline scripts are converted to data-source scripts so the parent application's CSP can continue to forbid inline execution; the iframe remains an opaque origin. Bound media becomes Blob URLs inside the sandbox.
+
+The injected bridge accepts token-scoped template-ready, typed-answer, hint, audio, error, and HTTPS-link messages. Grading, scheduler state, navigation, IndexedDB, authentication, and cloud calls remain parent-owned. Programmatic template autoplay is suppressed; a persistent parent-owned audio element handles prompt and answer playback while the user's tap activation is valid.
+
+## Queue and scheduling
+
+Cards are ordered by actionability and due time. User suspension, imported burial, session burial, pedagogical dormancy, and missing prompt media are separate overlays and never overwrite the FSRS state. Immediate siblings are avoided when another due note exists. Adaptive Listening activation is idempotent and targets exactly +15 minutes; an already-active/mature or user-suspended sibling is not rescheduled.
+
+The first native grade converts a preserved imported card to serialized `ts-fsrs` state using per-card/deck retention and compatible imported weights. Imported state remains unchanged before that grade. Production fuzz is enabled; deterministic tests explicitly disable it.
+
+## PWA lifecycle
+
+The service worker precaches the shell, lazy chunks, public artwork, default data, SQLite WASM, and icons. Personal media is never precached or published. Updates are checked on load, hourly, and foreground; a waiting worker is applied only after the learner exits the reviewer and taps the update prompt.

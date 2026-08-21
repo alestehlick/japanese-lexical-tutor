@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { firstKana } from '../domain/hints'
 import { normalizeJapaneseInput } from '../domain/answer'
 import { cardSchedulerState, previewCardReview } from '../fsrs/cardScheduler'
@@ -16,6 +16,7 @@ import type {
 } from '../collection/types'
 import type { ManualRating, TypedAssessment } from '../types'
 import { TemplateFrame, type TemplateEvent } from './TemplateFrame'
+import { reviewerAudio } from '../domain/reviewerAudio'
 
 const ratings: ManualRating[] = ['Again', 'Hard', 'Good', 'Easy']
 
@@ -60,7 +61,6 @@ export function CollectionReviewer(props: {
   const [hints, setHints] = useState<Array<{ type: string; at: string }>>([])
   const [kana, setKana] = useState('')
   const [audioFailure, setAudioFailure] = useState('')
-  const appAudio = useRef<{ element: HTMLAudioElement; url: string } | null>(null)
   const [templateError, setTemplateError] = useState('')
   const [saving, setSaving] = useState(false)
   const [activationStatus, setActivationStatus] = useState('')
@@ -72,9 +72,19 @@ export function CollectionReviewer(props: {
     ?? props.settings.requestedRetention
   const preview = useMemo(() => revealedAt ? previewCardReview(props.card, revealedAt, requestedRetention, { weights: props.deck?.importedConfig?.fsrsParameters }) : null, [props.card, props.deck?.importedConfig?.fsrsParameters, requestedRetention, revealedAt])
 
-  useEffect(() => () => {
-    appAudio.current?.element.pause()
-    if (appAudio.current) URL.revokeObjectURL(appAudio.current.url)
+  useEffect(() => () => reviewerAudio.stop(), [])
+
+  useEffect(() => {
+    if (props.card.learningRole === 'listening_to_lexeme') void playAppAudio('front', true)
+    // Each reviewer is keyed by card id, so this intentionally runs once for
+    // the newly mounted prompt and never restarts audio during local UI state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const visibility = () => { if (document.visibilityState === 'hidden') reviewerAudio.stop(false) }
+    document.addEventListener('visibilitychange', visibility)
+    return () => document.removeEventListener('visibilitychange', visibility)
   }, [])
 
   function handleTemplateEvent(event: TemplateEvent) {
@@ -119,25 +129,15 @@ export function CollectionReviewer(props: {
         : 'The answer audio file is not available in the local media library.')
       return false
     }
-    appAudio.current?.element.pause()
-    if (appAudio.current) URL.revokeObjectURL(appAudio.current.url)
-    const url = URL.createObjectURL(asset.blob)
-    const element = new Audio(url)
-    element.preload = 'auto'
-    element.setAttribute('playsinline', '')
-    appAudio.current = { element, url }
+    const element = reviewerAudio.element
     element.addEventListener('playing', () => setAudioFailure(''), { once: true })
     if (side === 'front') element.addEventListener('playing', () => setPromptAudioPlayed(true), { once: true })
-    element.addEventListener('ended', () => {
-      URL.revokeObjectURL(url)
-      if (appAudio.current?.url === url) appAudio.current = null
-    }, { once: true })
     try {
-      await element.play()
+      await reviewerAudio.play(asset.blob)
       return true
     } catch {
-      if (side === 'front') setAudioFailure('Prompt audio was blocked. Tap Replay audio.')
-      else setAudioFailure('Answer audio was blocked. Tap Replay audio.')
+      if (side === 'front') setAudioFailure('Tap Replay audio to hear the prompt.')
+      else setAudioFailure('Tap Replay audio to hear the answer.')
       return false
     }
   }

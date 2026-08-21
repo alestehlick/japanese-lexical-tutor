@@ -9,3 +9,5 @@ work/
 *.backup.json
 *.apkg
 *.zip
+playwright-report/
+test-results/

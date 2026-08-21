@@ -1,7 +1,7 @@
 import provenance from './data/provenance.json'
 
-export const APP_VERSION = '2.1.0'
-export const DATABASE_SCHEMA_VERSION = 3
+export const APP_VERSION = '3.0.0'
+export const DATABASE_SCHEMA_VERSION = 6
 export const REVIEW_EVENT_SCHEMA_VERSION = 2
 export const CANONICAL_SOURCE_VERSION = provenance.canonicalSourceVersion
 export const CANONICAL_SOURCE_SHA256 = provenance.sourceSha256

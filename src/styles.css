@@ -242,6 +242,103 @@ button {
   font-size: 0.78rem;
 }
 
+.cloud-state {
+  position: absolute;
+  top: calc(1rem + env(safe-area-inset-top));
+  left: max(1.2rem, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  max-width: min(55vw, 24rem);
+  color: rgba(170, 161, 176, 0.78);
+  font-size: 0.76rem;
+}
+
+.cloud-state::before {
+  width: 0.48rem;
+  height: 0.48rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.cloud-complete { color: var(--lichen); }
+.cloud-conflict,
+.cloud-error { color: var(--bad); }
+
+.cloud-state span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-state button {
+  min-height: 2rem;
+  padding: 0 0.35rem;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+}
+
+.auth-shell {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: max(2rem, env(safe-area-inset-top)) max(1.3rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(1.3rem, env(safe-area-inset-left));
+  place-items: center;
+}
+
+.auth-shell > div,
+.auth-shell form {
+  width: min(100%, 28rem);
+  padding: clamp(1.5rem, 5vw, 2.8rem);
+  border: 1px solid var(--line);
+  background: rgba(20, 15, 26, 0.94);
+}
+
+.auth-shell > div > span,
+.auth-shell form > span {
+  color: var(--muted);
+  font-size: 0.75rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.auth-shell h1 { margin: 0.65rem 0 1rem; font-weight: 400; }
+.auth-shell p { color: var(--muted); line-height: 1.5; }
+.auth-shell label { display: grid; gap: 0.45rem; margin: 1.4rem 0; color: var(--muted); }
+.auth-shell input { min-height: 3rem; padding: 0.65rem 0.8rem; font-size: 1rem; }
+.auth-shell .primary-action { min-height: 3rem; width: 100%; }
+.auth-message { margin-bottom: 0; }
+
+.update-ready {
+  position: fixed;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  left: max(1rem, env(safe-area-inset-left));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  width: min(32rem, calc(100% - 2rem));
+  min-height: 3.5rem;
+  margin: 0 auto;
+  padding: 0.65rem 1rem;
+  border: 1px solid var(--line);
+  background: rgba(20, 15, 26, 0.97);
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.38);
+}
+
+.update-ready button {
+  min-height: 2.4rem;
+  border: 1px solid rgba(184, 199, 121, 0.45);
+  background: transparent;
+  color: var(--lichen);
+}
+
 .mode-test {
   color: var(--lichen);
 }

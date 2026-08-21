@@ -44,18 +44,105 @@ function transactionComplete(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve()
     transaction.onabort = () => reject(transaction.error ?? new Error('Collection transaction was aborted.'))
-    transaction.onerror = () => reject(transaction.error ?? new Error('Collection transaction failed.'))
+    transaction.onerror = (event) => {
+      const request = event.target instanceof IDBRequest ? event.target : null
+      reject(request?.error ?? transaction.error ?? new Error('Collection transaction failed.'))
+    }
   })
 }
 
 async function all<T>(store: StoreName): Promise<T[]> {
   const database = await openDatabase()
-  return requestResult(database.transaction(store, 'readonly').objectStore(store).getAll()) as Promise<T[]>
+  const cached = await requestResult(
+    database.transaction(STORES.collectionCache, 'readonly').objectStore(STORES.collectionCache).get(store),
+  ) as CollectionCacheRecord | undefined
+  const values = cached?.records
+    ?? await requestResult(database.transaction(store, 'readonly').objectStore(store).getAll()) as unknown[]
+  return (store === STORES.mediaAssets ? values.map(deserializeMediaAsset) : values) as T[]
 }
 
 async function one<T>(store: StoreName, key: IDBValidKey): Promise<T | undefined> {
   const database = await openDatabase()
-  return requestResult(database.transaction(store, 'readonly').objectStore(store).get(key)) as Promise<T | undefined>
+  const cached = await requestResult(
+    database.transaction(STORES.collectionCache, 'readonly').objectStore(STORES.collectionCache).get(store),
+  ) as CollectionCacheRecord | undefined
+  const value = cached
+    ? cached.records.find((record) => collectionRecordKey(store, record) === key)
+    : await requestResult(database.transaction(store, 'readonly').objectStore(store).get(key)) as unknown
+  if (value === undefined) return undefined
+  return (store === STORES.mediaAssets ? deserializeMediaAsset(value) : value) as T
+}
+
+interface CollectionCacheRecord {
+  id: StoreName
+  records: unknown[]
+}
+
+function collectionRecordKey(store: StoreName, value: unknown): IDBValidKey | undefined {
+  const record = value as Record<string, unknown>
+  if (store === STORES.reviewEvents || store === STORES.testReviewEvents) {
+    return record.eventId as IDBValidKey | undefined
+  }
+  return record.id as IDBValidKey | undefined
+}
+
+async function replaceCachedStores(entries: ReadonlyArray<readonly [StoreName, unknown[]]>): Promise<void> {
+  const database = await openDatabase()
+  const transaction = database.transaction(STORES.collectionCache, 'readwrite')
+  const store = transaction.objectStore(STORES.collectionCache)
+  entries.forEach(([id, records]) => store.put({ id, records } satisfies CollectionCacheRecord))
+  await transactionComplete(transaction)
+}
+
+async function mutateCachedStores<T>(
+  storeNames: StoreName[],
+  mutate: (records: Map<StoreName, unknown[]>) => T,
+): Promise<T> {
+  const database = await openDatabase()
+  const transaction = database.transaction(STORES.collectionCache, 'readwrite')
+  const store = transaction.objectStore(STORES.collectionCache)
+  const records = new Map<StoreName, unknown[]>()
+  for (const storeName of storeNames) {
+    const cached = await requestResult(store.get(storeName)) as CollectionCacheRecord | undefined
+    if (!cached) {
+      transaction.abort()
+      throw new Error(`IndexedDB collection cache is missing ${storeName}.`)
+    }
+    records.set(storeName, cached.records)
+  }
+  const result = mutate(records)
+  for (const storeName of storeNames) {
+    store.put({ id: storeName, records: records.get(storeName)! } satisfies CollectionCacheRecord)
+  }
+  await transactionComplete(transaction)
+  return result
+}
+
+function upsertRecord(store: StoreName, records: unknown[], value: unknown): void {
+  const key = collectionRecordKey(store, value)
+  const index = records.findIndex((record) => collectionRecordKey(store, record) === key)
+  if (index === -1) records.push(value)
+  else records[index] = value
+}
+
+interface StoredMediaAsset extends Omit<MediaAssetRecord, 'blob'> {
+  blobBytes: ArrayBuffer
+}
+
+async function serializeMediaAsset(asset: MediaAssetRecord): Promise<StoredMediaAsset> {
+  const { blob, ...metadata } = asset
+  return { ...metadata, blobBytes: await blob.arrayBuffer() }
+}
+
+function deserializeMediaAsset(value: unknown): MediaAssetRecord {
+  const record = value as Partial<StoredMediaAsset> & { blob?: Blob }
+  if (record.blob instanceof Blob) return record as MediaAssetRecord
+  if (!(record.blobBytes instanceof ArrayBuffer)) throw new Error('Offline media bytes are missing or invalid.')
+  const { blobBytes, ...metadata } = record
+  return {
+    ...metadata,
+    blob: new Blob([blobBytes], { type: String(record.mimeType || 'application/octet-stream') }),
+  } as MediaAssetRecord
 }
 
 function touched(metadata: CollectionMetadata, now = new Date()): CollectionMetadata {
@@ -82,12 +169,76 @@ async function migrateCollectionStateV3(metadata: CollectionMetadata): Promise<v
   const database = await openDatabase()
   const transaction = database.transaction([STORES.cards, STORES.metadata, STORES.migrations], 'readwrite')
   normalized.forEach((card) => transaction.objectStore(STORES.cards).put(card))
-  transaction.objectStore(STORES.metadata).put(touched(metadata))
+  transaction.objectStore(STORES.metadata).put({ ...metadata, schemaVersion: 3, updatedAt: new Date().toISOString() })
   transaction.objectStore(STORES.migrations).put({
     id: 'database-3-independent-card-controls', appliedAt: new Date().toISOString(), fromVersion: metadata.schemaVersion, toVersion: 3,
     note: 'Separated suspension, session burial, pedagogical dormancy, and prompt-media blocking without changing scheduler/history state.',
   })
   await transactionComplete(transaction)
+}
+
+async function migrateCollectionStateV4(metadata: CollectionMetadata): Promise<void> {
+  if (metadata.schemaVersion >= 4) return
+  const now = new Date()
+  const database = await openDatabase()
+  const transaction = database.transaction([STORES.metadata, STORES.migrations], 'readwrite')
+  transaction.objectStore(STORES.metadata).put({ ...metadata, schemaVersion: 4, updatedAt: now.toISOString() })
+  transaction.objectStore(STORES.migrations).put({
+    id: 'database-4-cloud-sync-foundation',
+    appliedAt: now.toISOString(),
+    fromVersion: metadata.schemaVersion,
+    toVersion: 4,
+    note: 'Added durable cloud-sync state, outbox, and conflict quarantine stores without changing cards, scheduler state, or review history.',
+  } satisfies MigrationRecord)
+  await transactionComplete(transaction)
+}
+
+async function migrateCollectionStateV5(metadata: CollectionMetadata): Promise<void> {
+  const database = await openDatabase()
+  const existingCache = await requestResult(
+    database.transaction(STORES.collectionCache, 'readonly').objectStore(STORES.collectionCache).get(STORES.metadata),
+  ) as CollectionCacheRecord | undefined
+  if (metadata.schemaVersion >= 5 && existingCache) return
+
+  const now = new Date()
+  const entries = await Promise.all(COLLECTION_STORES.map(async (storeName) => {
+    const records = await all<unknown>(storeName)
+    const storedRecords = storeName === STORES.mediaAssets
+      ? await Promise.all((records as MediaAssetRecord[]).map(serializeMediaAsset))
+      : records
+    return [storeName, storedRecords] as const
+  }))
+  const recordsByStore = new Map(entries)
+  const nextMetadata = { ...metadata, schemaVersion: 5, updatedAt: now.toISOString() }
+  const migrations = recordsByStore.get(STORES.migrations) as MigrationRecord[]
+  upsertRecord(STORES.metadata, recordsByStore.get(STORES.metadata)!, nextMetadata)
+  upsertRecord(STORES.migrations, migrations, {
+    id: 'database-5-coarse-indexeddb-cache',
+    appliedAt: now.toISOString(),
+    fromVersion: metadata.schemaVersion,
+    toVersion: 5,
+    note: 'Packed collection entity sets into coarse IndexedDB records to remove Safari per-record startup stalls without changing collection data.',
+  } satisfies MigrationRecord)
+  await replaceCachedStores(entries)
+}
+
+async function migrateCollectionStateV6(metadata: CollectionMetadata): Promise<void> {
+  if (metadata.schemaVersion >= 6) return
+  const now = new Date()
+  await mutateCachedStores([STORES.metadata, STORES.migrations], (records) => {
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, {
+      ...metadata,
+      schemaVersion: 6,
+      updatedAt: now.toISOString(),
+    })
+    upsertRecord(STORES.migrations, records.get(STORES.migrations)!, {
+      id: 'database-6-durable-media-bootstrap',
+      appliedAt: now.toISOString(),
+      fromVersion: metadata.schemaVersion,
+      toVersion: 6,
+      note: 'Added account-scoped staging for verified private media so interrupted fresh-device bootstrap can resume.',
+    } satisfies MigrationRecord)
+  })
 }
 
 function defaultSettings(now: Date): CollectionSettings {
@@ -168,15 +319,15 @@ async function quarantineLegacyImportedScheduling(metadata: CollectionMetadata):
     ...touched(metadata, now),
     ...(metadata.sourcePackage ? { sourcePackage: { ...metadata.sourcePackage, schedulingFidelity: 'preserved_initial_state' } } : {}),
   }
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.settings, STORES.metadata, STORES.migrations], 'readwrite')
-  transaction.objectStore(STORES.settings).put(nextSettings)
-  transaction.objectStore(STORES.metadata).put(nextMetadata)
-  transaction.objectStore(STORES.migrations).put({
+  const migration = {
     id: migrationId, appliedAt: now.toISOString(), fromVersion: metadata.schemaVersion, toVersion: DATABASE_SCHEMA_VERSION,
     note: 'Quarantined an older APKG import whose queue-dependent due semantics cannot be reconstructed safely without re-importing the source package.',
-  } satisfies MigrationRecord)
-  await transactionComplete(transaction)
+  } satisfies MigrationRecord
+  await mutateCachedStores([STORES.settings, STORES.metadata, STORES.migrations], (records) => {
+    upsertRecord(STORES.settings, records.get(STORES.settings)!, nextSettings)
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, nextMetadata)
+    upsertRecord(STORES.migrations, records.get(STORES.migrations)!, migration)
+  })
 }
 
 async function backfillMediaBindings(): Promise<void> {
@@ -189,10 +340,10 @@ async function backfillMediaBindings(): Promise<void> {
   const updated = bindExactMediaFields(assets, notes, noteTypes)
   const changed = updated.filter((asset, index) => asset.bindings.length !== assets[index]?.bindings.length)
   if (!changed.length) return
-  const database = await openDatabase()
-  const transaction = database.transaction(STORES.mediaAssets, 'readwrite')
-  changed.forEach((asset) => transaction.objectStore(STORES.mediaAssets).put(asset))
-  await transactionComplete(transaction)
+  const stored = await Promise.all(changed.map(serializeMediaAsset))
+  await mutateCachedStores([STORES.mediaAssets], (records) => {
+    stored.forEach((asset) => upsertRecord(STORES.mediaAssets, records.get(STORES.mediaAssets)!, asset))
+  })
 }
 
 function migratePhase1Reviews(events: ReviewEvent[], cards: CardRecord[], notes: NoteRecord[]): NativeReviewRecord[] {
@@ -236,7 +387,13 @@ export async function initializeCollection(seed: DefaultCollectionSeed, now = ne
   const existing = await one<CollectionMetadata>(STORES.metadata, 'collection')
   if (existing) {
     await migrateCollectionStateV3(existing)
-    const currentMetadata = await one<CollectionMetadata>(STORES.metadata, 'collection') ?? existing
+    const version3Metadata = await one<CollectionMetadata>(STORES.metadata, 'collection') ?? existing
+    await migrateCollectionStateV4(version3Metadata)
+    const version4Metadata = await one<CollectionMetadata>(STORES.metadata, 'collection') ?? version3Metadata
+    await migrateCollectionStateV5(version4Metadata)
+    const version5Metadata = await one<CollectionMetadata>(STORES.metadata, 'collection') ?? version4Metadata
+    await migrateCollectionStateV6(version5Metadata)
+    const currentMetadata = await one<CollectionMetadata>(STORES.metadata, 'collection') ?? version5Metadata
     await quarantineLegacyImportedScheduling(currentMetadata)
     await backfillMediaBindings()
     return
@@ -278,21 +435,8 @@ export async function initializeCollection(seed: DefaultCollectionSeed, now = ne
     updatedAt: now.toISOString(),
   }
   const migratedEvents = migratePhase1Reviews(oldEvents, cards, seed.notes)
-  const database = await openDatabase()
-  const transaction = database.transaction([
-    STORES.decks, STORES.noteTypes, STORES.notes, STORES.cards, STORES.mediaAssets,
-    STORES.reviewEvents, STORES.settings, STORES.metadata, STORES.migrations,
-  ], 'readwrite')
-  seed.decks.forEach((value) => transaction.objectStore(STORES.decks).put(value))
-  seed.noteTypes.forEach((value) => transaction.objectStore(STORES.noteTypes).put(value))
-  seed.notes.forEach((value) => transaction.objectStore(STORES.notes).put(value))
-  cards.forEach((value) => transaction.objectStore(STORES.cards).put(value))
-  media.forEach((value) => transaction.objectStore(STORES.mediaAssets).put(value))
-  transaction.objectStore(STORES.reviewEvents).clear()
-  migratedEvents.forEach((value) => transaction.objectStore(STORES.reviewEvents).put(value))
-  transaction.objectStore(STORES.settings).put(settings)
-  transaction.objectStore(STORES.metadata).put(metadata)
-  transaction.objectStore(STORES.migrations).put({
+  const storedMedia = await Promise.all(media.map(serializeMediaAsset))
+  const migration = {
     id: 'database-2-general-collection',
     appliedAt: now.toISOString(),
     fromVersion: hadPhase1 ? 1 : 0,
@@ -300,8 +444,21 @@ export async function initializeCollection(seed: DefaultCollectionSeed, now = ne
     note: hadPhase1
       ? `Migrated Phase 1 into Note Type → Note → Card; preserved ${migratedEvents.length} review events.`
       : 'Installed the default generic collection.',
-  })
-  await transactionComplete(transaction)
+  } satisfies MigrationRecord
+  await replaceCachedStores([
+    [STORES.decks, seed.decks],
+    [STORES.noteTypes, seed.noteTypes],
+    [STORES.notes, seed.notes],
+    [STORES.cards, cards],
+    [STORES.mediaAssets, storedMedia],
+    [STORES.reviewEvents, migratedEvents],
+    [STORES.activations, []],
+    [STORES.settings, [settings]],
+    [STORES.metadata, [metadata]],
+    [STORES.migrations, [migration]],
+    [STORES.testCards, []],
+    [STORES.testReviewEvents, []],
+  ])
 }
 
 export async function getCollectionSnapshot(options: { includeMedia?: boolean; testOverlay?: boolean } = {}): Promise<CollectionSnapshot> {
@@ -345,115 +502,130 @@ const COLLECTION_STORES: StoreName[] = [
 
 export async function replaceCollection(imported: ValidatedCollectionImport | ValidatedBackupRestore): Promise<void> {
   if (!imported.report.canCommit) throw new Error('The validated import report contains errors; replacement was refused.')
-  const validation = await validateCollectionSnapshot(imported.snapshot)
+  const current = await getCollectionSnapshot({ includeMedia: false, testOverlay: false })
+  await replaceCanonicalCollectionSnapshot({
+    ...imported.snapshot,
+    metadata: touched({
+      ...imported.snapshot.metadata,
+      // The cloud collection identity belongs to this installation/account,
+      // not to an imported file. Keeping it stable makes later APKG imports
+      // and validated restores synchronize as atomic content replacements.
+      collectionId: current.metadata.collectionId,
+      createdAt: current.metadata.createdAt,
+    }),
+  })
+}
+
+export async function replaceCanonicalCollectionSnapshot(snapshot: CollectionSnapshot): Promise<void> {
+  const validation = await validateCollectionSnapshot(snapshot)
   if (validation.errors.length) throw new Error(`Collection replacement validation failed: ${validation.errors[0]}`)
-  const database = await openDatabase()
-  const transaction = database.transaction(COLLECTION_STORES, 'readwrite')
-  COLLECTION_STORES.forEach((store) => transaction.objectStore(store).clear())
-  const snapshot = { ...imported.snapshot, metadata: touched(imported.snapshot.metadata) }
-  snapshot.decks.forEach((value) => transaction.objectStore(STORES.decks).put(value))
-  snapshot.noteTypes.forEach((value) => transaction.objectStore(STORES.noteTypes).put(value))
-  snapshot.notes.forEach((value) => transaction.objectStore(STORES.notes).put(value))
-  snapshot.cards.forEach((value) => transaction.objectStore(STORES.cards).put(value))
-  snapshot.media.forEach((value) => transaction.objectStore(STORES.mediaAssets).put(value))
-  snapshot.reviewEvents.forEach((value) => transaction.objectStore(STORES.reviewEvents).put(value))
-  snapshot.activations.forEach((value) => transaction.objectStore(STORES.activations).put(value))
-  snapshot.migrations.forEach((value) => transaction.objectStore(STORES.migrations).put(value))
-  transaction.objectStore(STORES.settings).put(snapshot.settings)
-  transaction.objectStore(STORES.metadata).put(snapshot.metadata)
-  await transactionComplete(transaction)
+  const storedMedia = await Promise.all(snapshot.media.map(serializeMediaAsset))
+  await replaceCachedStores([
+    [STORES.decks, snapshot.decks],
+    [STORES.noteTypes, snapshot.noteTypes],
+    [STORES.notes, snapshot.notes],
+    [STORES.cards, snapshot.cards],
+    [STORES.mediaAssets, storedMedia],
+    [STORES.reviewEvents, snapshot.reviewEvents],
+    [STORES.activations, snapshot.activations],
+    [STORES.migrations, snapshot.migrations],
+    [STORES.settings, [snapshot.settings]],
+    [STORES.metadata, [snapshot.metadata]],
+    [STORES.testCards, []],
+    [STORES.testReviewEvents, []],
+  ])
 }
 
 export async function saveSettings(settings: CollectionSettings): Promise<void> {
   const metadata = await one<CollectionMetadata>(STORES.metadata, 'collection')
   if (!metadata) throw new Error('Collection metadata is missing.')
   const now = new Date()
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.settings, STORES.metadata], 'readwrite')
-  transaction.objectStore(STORES.settings).put({ ...settings, updatedAt: now.toISOString() })
-  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.settings, STORES.metadata], (records) => {
+    upsertRecord(STORES.settings, records.get(STORES.settings)!, { ...settings, updatedAt: now.toISOString() })
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata, now))
+  })
 }
 
 export async function enterTestMode(): Promise<void> {
   const [cards, settings] = await Promise.all([all<CardRecord>(STORES.cards), one<CollectionSettings>(STORES.settings, 'settings')])
   if (!settings) throw new Error('Settings are missing.')
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.testCards, STORES.testReviewEvents, STORES.settings], 'readwrite')
-  transaction.objectStore(STORES.testCards).clear()
-  cards.forEach((card) => transaction.objectStore(STORES.testCards).put(structuredClone(card)))
-  transaction.objectStore(STORES.testReviewEvents).clear()
-  transaction.objectStore(STORES.settings).put({
-    ...settings,
-    installationMode: 'test',
+  await mutateCachedStores([STORES.testCards, STORES.testReviewEvents, STORES.settings], (records) => {
+    records.set(STORES.testCards, cards.map((card) => structuredClone(card)))
+    records.set(STORES.testReviewEvents, [])
+    upsertRecord(STORES.settings, records.get(STORES.settings)!, {
+      ...settings,
+      installationMode: 'test',
     installationReason: 'Disposable reviewer sandbox; reviews are isolated from live history.',
     preTestInstallationMode: settings.installationMode === 'test' ? settings.preTestInstallationMode ?? 'unmigrated' : settings.installationMode,
-    preTestInstallationReason: settings.installationMode === 'test' ? settings.preTestInstallationReason ?? settings.installationReason : settings.installationReason,
-    updatedAt: new Date().toISOString(),
+      preTestInstallationReason: settings.installationMode === 'test' ? settings.preTestInstallationReason ?? settings.installationReason : settings.installationReason,
+      updatedAt: new Date().toISOString(),
+    })
   })
-  await transactionComplete(transaction)
 }
 
 export async function leaveTestMode(): Promise<void> {
   const settings = await one<CollectionSettings>(STORES.settings, 'settings')
   if (!settings) throw new Error('Settings are missing.')
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.testCards, STORES.testReviewEvents, STORES.settings], 'readwrite')
-  transaction.objectStore(STORES.testCards).clear()
-  transaction.objectStore(STORES.testReviewEvents).clear()
   const { preTestInstallationMode, preTestInstallationReason, ...rest } = settings
-  transaction.objectStore(STORES.settings).put({
-    ...rest,
-    installationMode: preTestInstallationMode ?? 'unmigrated',
-    installationReason: preTestInstallationReason ?? 'Disposable test history was discarded; permanent Study remains locked.',
-    updatedAt: new Date().toISOString(),
+  await mutateCachedStores([STORES.testCards, STORES.testReviewEvents, STORES.settings], (records) => {
+    records.set(STORES.testCards, [])
+    records.set(STORES.testReviewEvents, [])
+    upsertRecord(STORES.settings, records.get(STORES.settings)!, {
+      ...rest,
+      installationMode: preTestInstallationMode ?? 'unmigrated',
+      installationReason: preTestInstallationReason ?? 'Disposable test history was discarded; permanent Study remains locked.',
+      updatedAt: new Date().toISOString(),
+    })
   })
-  await transactionComplete(transaction)
 }
 
 export async function unburySessionCards(scope: 'persistent' | 'test' | 'all' = 'all'): Promise<void> {
   const stores = scope === 'all'
     ? [STORES.cards, STORES.testCards]
     : [scope === 'test' ? STORES.testCards : STORES.cards]
-  const database = await openDatabase()
   const transactionStores = scope === 'test' ? stores : [...stores, STORES.metadata]
-  const transaction = database.transaction(transactionStores, 'readwrite')
-  let persistentChanged = false
-  for (const storeName of stores) {
-    const store = transaction.objectStore(storeName)
-    const cards = await requestResult(store.getAll()) as CardRecord[]
-    cards.filter((card) => normalizeCardState(card).sessionBuried).forEach((card) => {
-      store.put({ ...normalizeCardState(card), sessionBuried: false })
-      if (storeName === STORES.cards) persistentChanged = true
-    })
-  }
-  if (persistentChanged) {
-    const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
-    transaction.objectStore(STORES.metadata).put(touched(metadata))
-  }
-  await transactionComplete(transaction)
+  await mutateCachedStores(transactionStores, (records) => {
+    let persistentChanged = false
+    for (const storeName of stores) {
+      const cards = records.get(storeName)! as CardRecord[]
+      const normalized = cards.map((card) => {
+        const current = normalizeCardState(card)
+        if (!current.sessionBuried) return current
+        if (storeName === STORES.cards) persistentChanged = true
+        return { ...current, sessionBuried: false }
+      })
+      records.set(storeName, normalized)
+    }
+    if (persistentChanged) {
+      const metadata = (records.get(STORES.metadata)! as CollectionMetadata[]).find((value) => value.id === 'collection')
+      if (!metadata) throw new Error('Collection metadata is missing.')
+      upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata))
+    }
+  })
 }
 
 export async function commitCardReview(cardBefore: CardRecord, cardAfter: CardRecord, event: NativeReviewRecord, mode: 'test' | 'live'): Promise<void> {
   const cardStore = mode === 'test' ? STORES.testCards : STORES.cards
   const eventStore = mode === 'test' ? STORES.testReviewEvents : STORES.reviewEvents
-  const database = await openDatabase()
   const stores = mode === 'live' ? [cardStore, eventStore, STORES.metadata] : [cardStore, eventStore]
-  const transaction = database.transaction(stores, 'readwrite')
-  const current = await requestResult(transaction.objectStore(cardStore).get(cardBefore.id)) as CardRecord | undefined
-  const currentNormalized = current ? normalizeCardState(current) : undefined
-  const expectedBefore = normalizeCardState(cardBefore)
-  if (!currentNormalized || JSON.stringify(currentNormalized) !== JSON.stringify(expectedBefore)) {
-    transaction.abort()
-    throw new Error('Card state changed in another tab; the review was not saved.')
-  }
-  transaction.objectStore(cardStore).put(normalizeCardState(cardAfter))
-  transaction.objectStore(eventStore).add(event)
-  if (mode === 'live') {
-    const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
-    transaction.objectStore(STORES.metadata).put(touched(metadata, new Date(event.gradedAt)))
-  }
-  await transactionComplete(transaction)
+  await mutateCachedStores(stores, (records) => {
+    const current = (records.get(cardStore)! as CardRecord[]).find((card) => card.id === cardBefore.id)
+    const currentNormalized = current ? normalizeCardState(current) : undefined
+    const expectedBefore = normalizeCardState(cardBefore)
+    if (!currentNormalized || JSON.stringify(currentNormalized) !== JSON.stringify(expectedBefore)) {
+      throw new Error('Card state changed in another tab; the review was not saved.')
+    }
+    if ((records.get(eventStore)! as NativeReviewRecord[]).some((candidate) => candidate.eventId === event.eventId)) {
+      throw new Error('This review event was already saved.')
+    }
+    upsertRecord(cardStore, records.get(cardStore)!, normalizeCardState(cardAfter))
+    records.get(eventStore)!.push(event)
+    if (mode === 'live') {
+      const metadata = (records.get(STORES.metadata)! as CollectionMetadata[]).find((value) => value.id === 'collection')
+      if (!metadata) throw new Error('Collection metadata is missing.')
+      upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata, new Date(event.gradedAt)))
+    }
+  })
 }
 
 export async function saveNote(note: NoteRecord): Promise<void> {
@@ -486,29 +658,29 @@ export async function saveNote(note: NoteRecord): Promise<void> {
     noteTypes: [noteType],
     assets: media,
   })
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
   const now = new Date()
-  transaction.objectStore(STORES.notes).put({ ...normalizedNote, archivedAt: undefined, modifiedAtSeconds: Math.floor(now.getTime() / 1000) })
   const generatedIds = new Set(generated.map((card) => card.id))
-  existing.filter((card) => !generatedIds.has(card.id) && !card.archivedAt).forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
-  generated.forEach((card) => transaction.objectStore(STORES.cards).put(card))
-  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
-  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.notes, STORES.cards, STORES.metadata], (records) => {
+    upsertRecord(STORES.notes, records.get(STORES.notes)!, { ...normalizedNote, archivedAt: undefined, modifiedAtSeconds: Math.floor(now.getTime() / 1000) })
+    existing.filter((card) => !generatedIds.has(card.id) && !card.archivedAt).forEach((card) => upsertRecord(STORES.cards, records.get(STORES.cards)!, { ...card, archivedAt: now.toISOString() }))
+    generated.forEach((card) => upsertRecord(STORES.cards, records.get(STORES.cards)!, card))
+    const metadata = (records.get(STORES.metadata)! as CollectionMetadata[]).find((value) => value.id === 'collection')
+    if (!metadata) throw new Error('Collection metadata is missing.')
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata, now))
+  })
 }
 
 export async function deleteNote(noteId: string): Promise<void> {
   const cards = (await all<CardRecord>(STORES.cards)).filter((card) => card.noteId === noteId)
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
   const now = new Date()
-  const note = await requestResult(transaction.objectStore(STORES.notes).get(noteId)) as NoteRecord | undefined
-  if (note) transaction.objectStore(STORES.notes).put({ ...note, archivedAt: now.toISOString() })
-  cards.forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
-  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
-  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.notes, STORES.cards, STORES.metadata], (records) => {
+    const note = (records.get(STORES.notes)! as NoteRecord[]).find((value) => value.id === noteId)
+    if (note) upsertRecord(STORES.notes, records.get(STORES.notes)!, { ...note, archivedAt: now.toISOString() })
+    cards.forEach((card) => upsertRecord(STORES.cards, records.get(STORES.cards)!, { ...card, archivedAt: now.toISOString() }))
+    const metadata = (records.get(STORES.metadata)! as CollectionMetadata[]).find((value) => value.id === 'collection')
+    if (!metadata) throw new Error('Collection metadata is missing.')
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata, now))
+  })
 }
 
 export async function saveNoteType(noteType: NoteTypeRecord, allowRemovedTemplates = false): Promise<void> {
@@ -555,32 +727,32 @@ export async function saveNoteType(noteType: NoteTypeRecord, allowRemovedTemplat
     noteTypes: [normalizedType],
     assets: media,
   })
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.noteTypes, STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
-  transaction.objectStore(STORES.noteTypes).put(normalizedType)
-  remappedNotes.forEach((note) => transaction.objectStore(STORES.notes).put(note))
   const reconciledIds = new Set(reconciledCards.map((card) => card.id))
-  cards.filter((card) => affectedNoteIds.has(card.noteId) && !reconciledIds.has(card.id) && !card.archivedAt).forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
-  reconciledCards.forEach((card) => transaction.objectStore(STORES.cards).put(card))
-  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
-  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.noteTypes, STORES.notes, STORES.cards, STORES.metadata], (records) => {
+    upsertRecord(STORES.noteTypes, records.get(STORES.noteTypes)!, normalizedType)
+    remappedNotes.forEach((note) => upsertRecord(STORES.notes, records.get(STORES.notes)!, note))
+    cards.filter((card) => affectedNoteIds.has(card.noteId) && !reconciledIds.has(card.id) && !card.archivedAt).forEach((card) => upsertRecord(STORES.cards, records.get(STORES.cards)!, { ...card, archivedAt: now.toISOString() }))
+    reconciledCards.forEach((card) => upsertRecord(STORES.cards, records.get(STORES.cards)!, card))
+    const metadata = (records.get(STORES.metadata)! as CollectionMetadata[]).find((value) => value.id === 'collection')
+    if (!metadata) throw new Error('Collection metadata is missing.')
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata, now))
+  })
 }
 
 export async function deleteNoteType(noteTypeId: string): Promise<void> {
   const [notes, cards] = await Promise.all([all<NoteRecord>(STORES.notes), all<CardRecord>(STORES.cards)])
   const affectedNotes = notes.filter((note) => note.noteTypeId === noteTypeId)
   const affectedNoteIds = new Set(affectedNotes.map((note) => note.id))
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.noteTypes, STORES.notes, STORES.cards, STORES.metadata], 'readwrite')
   const now = new Date()
-  const noteType = await requestResult(transaction.objectStore(STORES.noteTypes).get(noteTypeId)) as NoteTypeRecord | undefined
-  if (noteType) transaction.objectStore(STORES.noteTypes).put({ ...noteType, archivedAt: now.toISOString(), templates: noteType.templates.map((template) => ({ ...template, archivedAt: template.archivedAt ?? now.toISOString() })) })
-  affectedNotes.forEach((note) => transaction.objectStore(STORES.notes).put({ ...note, archivedAt: now.toISOString() }))
-  cards.filter((card) => affectedNoteIds.has(card.noteId)).forEach((card) => transaction.objectStore(STORES.cards).put({ ...card, archivedAt: now.toISOString() }))
-  const metadata = await requestResult(transaction.objectStore(STORES.metadata).get('collection')) as CollectionMetadata
-  transaction.objectStore(STORES.metadata).put(touched(metadata, now))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.noteTypes, STORES.notes, STORES.cards, STORES.metadata], (records) => {
+    const noteType = (records.get(STORES.noteTypes)! as NoteTypeRecord[]).find((value) => value.id === noteTypeId)
+    if (noteType) upsertRecord(STORES.noteTypes, records.get(STORES.noteTypes)!, { ...noteType, archivedAt: now.toISOString(), templates: noteType.templates.map((template) => ({ ...template, archivedAt: template.archivedAt ?? now.toISOString() })) })
+    affectedNotes.forEach((note) => upsertRecord(STORES.notes, records.get(STORES.notes)!, { ...note, archivedAt: now.toISOString() }))
+    cards.filter((card) => affectedNoteIds.has(card.noteId)).forEach((card) => upsertRecord(STORES.cards, records.get(STORES.cards)!, { ...card, archivedAt: now.toISOString() }))
+    const metadata = (records.get(STORES.metadata)! as CollectionMetadata[]).find((value) => value.id === 'collection')
+    if (!metadata) throw new Error('Collection metadata is missing.')
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata, now))
+  })
 }
 
 export type CardSaveIntent = 'state' | 'authoring'
@@ -596,11 +768,10 @@ export async function saveCard(card: CardRecord, intent: CardSaveIntent = 'state
   if (!metadata) throw new Error('Collection metadata is missing.')
   if (!settings) throw new Error('Collection settings are missing.')
   if (settings.installationMode === 'test' && intent === 'state') throw new Error('Persistent card-state edits are disabled in Test mode.')
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.cards, STORES.metadata], 'readwrite')
-  transaction.objectStore(STORES.cards).put(coherent)
-  transaction.objectStore(STORES.metadata).put(touched(metadata))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.cards, STORES.metadata], (records) => {
+    upsertRecord(STORES.cards, records.get(STORES.cards)!, coherent)
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(metadata))
+  })
 }
 
 export async function saveMediaAssets(assets: MediaAssetRecord[]): Promise<CardRecord[]> {
@@ -609,17 +780,17 @@ export async function saveMediaAssets(assets: MediaAssetRecord[]): Promise<CardR
   assets.forEach((asset) => byFilename.set(asset.filename.toLocaleLowerCase('en-US'), asset))
   const media = [...byFilename.values()]
   const cards = applyMediaAvailability({ cards: snapshot.cards, notes: snapshot.notes, noteTypes: snapshot.noteTypes, assets: media })
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.mediaAssets, STORES.cards, STORES.metadata], 'readwrite')
-  for (const asset of assets) {
-    snapshot.media
-      .filter((existing) => existing.id !== asset.id && existing.filename.toLocaleLowerCase('en-US') === asset.filename.toLocaleLowerCase('en-US'))
-      .forEach((existing) => transaction.objectStore(STORES.mediaAssets).delete(existing.id))
-  }
-  assets.forEach((asset) => transaction.objectStore(STORES.mediaAssets).put(asset))
-  cards.forEach((card) => transaction.objectStore(STORES.cards).put(card))
-  transaction.objectStore(STORES.metadata).put(touched(snapshot.metadata))
-  await transactionComplete(transaction)
+  const storedAssets = await Promise.all(assets.map(serializeMediaAsset))
+  await mutateCachedStores([STORES.mediaAssets, STORES.cards, STORES.metadata], (records) => {
+    const replacedNames = new Set(assets.map((asset) => asset.filename.toLocaleLowerCase('en-US')))
+    records.set(STORES.mediaAssets, records.get(STORES.mediaAssets)!.filter((value) => {
+      const asset = value as StoredMediaAsset
+      return !replacedNames.has(asset.filename.toLocaleLowerCase('en-US'))
+    }))
+    storedAssets.forEach((asset) => upsertRecord(STORES.mediaAssets, records.get(STORES.mediaAssets)!, asset))
+    records.set(STORES.cards, cards)
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(snapshot.metadata))
+  })
   return cards
 }
 
@@ -629,12 +800,11 @@ export async function deleteMediaAsset(id: string): Promise<void> {
   const snapshot = await getCollectionSnapshot({ includeMedia: true, testOverlay: false })
   const remaining = snapshot.media.filter((candidate) => candidate.id !== id)
   const cards = applyMediaAvailability({ cards: snapshot.cards, notes: snapshot.notes, noteTypes: snapshot.noteTypes, assets: remaining })
-  const database = await openDatabase()
-  const transaction = database.transaction([STORES.mediaAssets, STORES.cards, STORES.metadata], 'readwrite')
-  transaction.objectStore(STORES.mediaAssets).delete(id)
-  cards.forEach((card) => transaction.objectStore(STORES.cards).put(card))
-  transaction.objectStore(STORES.metadata).put(touched(snapshot.metadata))
-  await transactionComplete(transaction)
+  await mutateCachedStores([STORES.mediaAssets, STORES.cards, STORES.metadata], (records) => {
+    records.set(STORES.mediaAssets, records.get(STORES.mediaAssets)!.filter((value) => collectionRecordKey(STORES.mediaAssets, value) !== id))
+    records.set(STORES.cards, cards)
+    upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(snapshot.metadata))
+  })
 }
 
 export type ListeningActivationStatus = 'activated' | 'already_active' | 'manually_suspended' | 'waiting_for_audio'
@@ -694,15 +864,14 @@ export async function activateListening(noteId: string, now = new Date(), mode: 
     targetDueAt: target.toISOString(),
     source: 'manual_print_sound_need',
   }
-  const database = await openDatabase()
   const cardStore = mode === 'test' ? STORES.testCards : STORES.cards
   const stores = mode === 'test' ? [cardStore] : [cardStore, STORES.activations, STORES.metadata]
-  const transaction = database.transaction(stores, 'readwrite')
-  transaction.objectStore(cardStore).put(card)
-  if (mode === 'live') {
-    transaction.objectStore(STORES.activations).put(activation)
-    transaction.objectStore(STORES.metadata).put(touched(snapshot.metadata, now))
-  }
-  await transactionComplete(transaction)
+  await mutateCachedStores(stores, (records) => {
+    upsertRecord(cardStore, records.get(cardStore)!, card)
+    if (mode === 'live') {
+      upsertRecord(STORES.activations, records.get(STORES.activations)!, activation)
+      upsertRecord(STORES.metadata, records.get(STORES.metadata)!, touched(snapshot.metadata, now))
+    }
+  })
   return { status: missingPromptMedia.length ? 'waiting_for_audio' : 'activated', card }
 }

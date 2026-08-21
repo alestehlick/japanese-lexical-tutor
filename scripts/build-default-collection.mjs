@@ -93,7 +93,11 @@ const seed = {
   noteTypes,
   notes,
   cards,
-  mediaFilenames: available,
+  // Lexical audio is private learner data and is imported into private cloud
+  // storage. The public seed deliberately contains no audio payloads.
+  // Public artwork is loaded directly by the shell. Personal study media is
+  // imported from the user's APKG and kept in IndexedDB/private cloud storage.
+  mediaFilenames: [],
 }
 fs.mkdirSync('public/data', { recursive: true })
 fs.writeFileSync('public/data/default-collection.json', `${JSON.stringify(seed)}\n`)

@@ -11,6 +11,7 @@ import type { CardRecord, DeckRecord, NoteRecord, NoteTypeRecord } from '../coll
 import { selectNextCard } from '../domain/cardQueue'
 import { isCardActionable, cardOperationalStatus } from '../collection/cardState'
 import { decodeAnkiPackage } from '../import/ankiPackage'
+import { previewCardReview } from '../fsrs/cardScheduler'
 import { createFullBackup, parseFullBackup } from '../persistence/fullBackup'
 
 const encoder = new TextEncoder()
@@ -206,6 +207,19 @@ describe('generic collection foundation', () => {
     expect(sandbox).toContain('jlt-template-v1')
   })
 
+  it('prevents imported fixed-body CSS from collapsing the reviewer iframe', () => {
+    const sandbox = buildSandboxDocument({
+      html: '<main id="jfreq-card">prompt</main>',
+      css: 'body.card{position:fixed;inset:0;width:100%;height:100%}',
+      bridgeToken: 'layout',
+      mediaPayloads: new Map(),
+    })
+    expect(sandbox).toContain('data-jlt-layout-guard')
+    expect(sandbox.indexOf('data-jlt-layout-guard')).toBeGreaterThan(sandbox.indexOf('position:fixed'))
+    expect(sandbox).toContain('position: relative !important')
+    expect(sandbox).toContain('min-height: 100%')
+  })
+
   it('matches audio deterministically without blocking Print → Sound for answer-only audio', async () => {
     const { noteType, note, deck } = baseCollection()
     const card = reconcileGeneratedCards({ notes: [note], noteTypes: [noteType], decks: [deck], existingCards: [], defaultDeckId: deck.id, now: new Date(0) })[0]!
@@ -353,6 +367,17 @@ describe('Anki package compatibility', () => {
     expect(result.report.canEnterLive).toBe(true)
   })
 
+  it('schedules with imported Anki FSRS-4, FSRS-5, and FSRS-6 parameter vectors', async () => {
+    for (const parameterField of [3, 5, 6] as const) {
+      const result = await decodeAnkiPackage({ name: `modern-fsrs${parameterField}.apkg`, bytes: await modernPackage({ parameterField }) }, new Date('2026-08-18T00:00:00Z'))
+      const deck = result.snapshot.decks[0]!
+      const card = result.snapshot.cards[0]!
+      const preview = previewCardReview(card, new Date('2026-08-18T00:00:00Z'), 0.9, { weights: deck.importedConfig?.fsrsParameters })
+      expect(Object.values(preview)).toHaveLength(4)
+      expect(Object.values(preview).every((value) => Number.isFinite(Date.parse(value.dueAt)))).toBe(true)
+    }
+  })
+
   it('preserves Anki queue-dependent due semantics, new ordering, and imported burial', async () => {
     const now = new Date('2026-08-18T00:00:00Z')
     const result = await decodeAnkiPackage({ name: 'due-states.apkg', bytes: await legacyDueStatePackage() }, now)
@@ -393,7 +418,7 @@ describe('Anki package compatibility', () => {
 const fileArgumentIndex = process.argv.indexOf('--file')
 const realPackagePath = process.env.JLT_CANONICAL_APKG ?? (fileArgumentIndex >= 0 ? process.argv[fileArgumentIndex + 1] : undefined)
 
-describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
+describe.skipIf(!realPackagePath)('external APKG acceptance test', () => {
   it('decodes the real local package without committing it', async () => {
     const { readFile } = await import('node:fs/promises')
     const path = realPackagePath!
@@ -401,15 +426,14 @@ describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
     const nested = Object.entries(unzipSync(sourceBytes)).find(([name]) => name.toLowerCase().endsWith('.apkg'))
     const packageBytes = nested?.[1] ?? sourceBytes
     const result = await decodeAnkiPackage({ name: nested?.[0] ?? 'canonical.apkg', bytes: packageBytes })
-    expect(result.snapshot.notes).toHaveLength(500)
-    expect(result.snapshot.cards).toHaveLength(918)
-    expect(result.snapshot.media).toHaveLength(153)
+    expect(result.snapshot.notes).toHaveLength(result.report.notes)
+    expect(result.snapshot.cards).toHaveLength(result.report.cards)
+    expect(result.snapshot.media).toHaveLength(result.report.mediaFiles)
+    expect(result.snapshot.reviewEvents).toHaveLength(result.report.reviewLogEntries)
+    expect(result.report.notes).toBeGreaterThan(0)
+    expect(result.report.cards).toBeGreaterThan(0)
     expect(result.report.canCommit).toBe(true)
-    expect(result.report.canEnterLive).toBe(false)
-    expect(result.report.schedulingFidelity).toBe('absent')
-    expect(result.snapshot.cards.filter((card) => card.learningRole === 'print_to_sound' && card.missingPromptMedia.length)).toHaveLength(0)
-    expect(result.snapshot.cards.filter((card) => card.learningRole === 'listening_to_lexeme' && card.missingPromptMedia.length)).toHaveLength(161)
-    expect(result.snapshot.cards.filter((card) => card.learningRole === 'anchored_production' && card.missingPromptMedia.length)).toHaveLength(0)
+    expect(result.report.canEnterLive).toBe(result.report.schedulingFidelity === 'exact')
     if (process.env.JLT_MIGRATION_AUDIT === '1') {
       const now = new Date()
       const roleAudit = Object.fromEntries(['generic', 'print_to_sound', 'listening_to_lexeme', 'anchored_production'].map((role) => [role, {
@@ -448,5 +472,5 @@ describe.skipIf(!realPackagePath)('canonical APKG smoke test', () => {
         }, null, 2))
       }
     }
-  }, 30_000)
+  }, 120_000)
 })

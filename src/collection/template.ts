@@ -130,6 +130,40 @@ export function templateHasFirstKanaHint(template: CardTemplate): boolean {
 
 export const TEMPLATE_BRIDGE_CHANNEL = 'jlt-template-v1'
 
+const SANDBOX_LAYOUT_GUARD = `
+html {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+body.card {
+  position: relative !important;
+  inset: auto !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  margin: 0 !important;
+  overflow: auto !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+body.card > #jfreq-card {
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+}
+`
+
 export function buildSandboxDocument(options: {
   html: string
   css: string
@@ -138,6 +172,7 @@ export function buildSandboxDocument(options: {
   suppressProgrammaticAudio?: boolean
 }): string {
   let html = options.html
+  let css = options.css
   const mediaEntries = [...options.mediaPayloads.entries()].map(([filename, payload], index) => ({
     filename,
     marker: `jlt-media://${index}`,
@@ -146,7 +181,14 @@ export function buildSandboxDocument(options: {
   for (const entry of mediaEntries) {
     html = html.replaceAll(`[sound:${entry.filename}]`, `<audio controls src="${entry.marker}"></audio>`)
     html = html.replaceAll(entry.filename, entry.marker)
+    css = css.replaceAll(entry.filename, entry.marker)
   }
+  // Relative and network CSS URLs cannot resolve safely in an opaque-origin
+  // card. Bound media markers are resolved below; all other URLs are muted.
+  css = css.replace(/url\(\s*(?:(['"])(.*?)\1|([^)]*?))\s*\)/gi, (match, _quote: string | undefined, quoted: string | undefined, unquoted: string | undefined) => {
+    const value = (quoted ?? unquoted ?? '').trim()
+    return /^(?:data:|blob:|jlt-media:)/i.test(value) ? match : 'none'
+  })
   const mediaBootstrap = `<script>
 (() => {
   'use strict';
@@ -242,5 +284,5 @@ export function buildSandboxDocument(options: {
   send('template-ready');
 })();
 </script>`
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; media-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><style>${options.css}</style></head><body class="card">${mediaBootstrap}${html}${bridge}</body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; media-src blob: data:; style-src 'unsafe-inline'; script-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><style>${css}</style><style data-jlt-layout-guard>${SANDBOX_LAYOUT_GUARD}</style></head><body class="card">${mediaBootstrap}${html}${bridge}</body></html>`
 }
