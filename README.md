@@ -2,6 +2,8 @@
 
 Japanese Lexical Tutor is an iPad-first, offline-capable tutor with one canonical collection in Cloudflare D1 and content-addressed media in Cloudflare R2. It opens directly with no app login. IndexedDB is a durable offline cache/outbox so an interrupted or offline review is never the only transient in-memory copy; it synchronizes automatically when the device reconnects.
 
+Production: <https://japanese-lexical-tutor.alestehlick.chatgpt.site>
+
 The Anki-shaped learning architecture—Deck → Note Type → Note → Card—is preserved. Print → Sound, Listening → Lexeme, and Anchored Production keep independent FSRS schedules.
 
 ## Guarantees

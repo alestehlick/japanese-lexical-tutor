@@ -9,6 +9,8 @@ This repository uses the same Sites-managed Cloudflare pattern as `gestao-canina
 
 The current Sites project is `appgprj_6a882e5fcb9c8191b3f958f81065be50`. Build with `pnpm build`; the post-build packager copies Worker output and `drizzle/0000_cloudflare_collection.sql` into the layout expected by Sites.
 
+Current production URL: <https://japanese-lexical-tutor.alestehlick.chatgpt.site>
+
 For a replacement Cloudflare account/project, create a Sites project with one D1 and one R2 binding, then replace only the project ID in `.openai/hosting.json`. Keep the binding names `DB` and `FILES`. The placeholder IDs in `wrangler.jsonc` are local-development placeholders; Sites supplies the production resources.
 
 No Supabase project, login provider, browser API key, service token, or GitHub deployment secret is used. Repository CI verifies the package; Sites owns production resource provisioning and migration application.
